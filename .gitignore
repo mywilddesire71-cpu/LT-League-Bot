@@ -1,0 +1,66 @@
+# Секреты и локальная конфигурация
+.env
+.env.*
+!.env.example
+
+# Виртуальные окружения
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Локальные данные: БД, сессии Telethon, журналы
+data/*
+!data/.gitkeep
+*.session
+*.session-journal
+*.session-wal
+*.session-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+
+# IDE / ОС
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Локальные снимки, служебные копии SQLite и временные файлы
+backups/
+backup/
+tmp/
+temp/
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.bak
+*.tmp
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+*.log.*
+.lt-league.lock
+*.db.*
+*.sqlite.*
+*.sqlite3.*
+*.session.*
+*.backup

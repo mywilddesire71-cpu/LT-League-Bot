@@ -1,0 +1,8 @@
+# LT League Bot — runtime-зависимости (Python 3.12)
+aiogram==3.34.0
+telethon==1.46.0
+aiosqlite==0.22.1
+python-dotenv==1.2.4
+Pillow==13.0.0
+# IANA-база часовых поясов для zoneinfo (нужна на Windows и минимальных Linux-образах)
+tzdata==2026.6
