@@ -30,6 +30,7 @@ async def run_bot(settings: Settings) -> None:
     bot = Bot(settings.bot_token)
     dispatcher = Dispatcher(storage=MemoryStorage())
     automation = None
+    context = None
     try:
         await database.connect()
         context = AppContext.create(settings, database)
@@ -70,6 +71,8 @@ async def run_bot(settings: Settings) -> None:
                 task.cancel()
             await asyncio.gather(*active_updates, return_exceptions=True)
         try:
+            if context is not None:
+                await context.roblox.close()
             await bot.session.close()
         finally:
             await database.close()

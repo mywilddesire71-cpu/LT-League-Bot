@@ -15,15 +15,25 @@ from bot.context import AppContext
 from bot.handlers.admin import _answer, _dashboard, _edit_or_send, _require_admin
 from bot.public_navigation import PublicCB, PublicSession, PublicSessions, button, home_keyboard, page_nav
 from bot.public_views import SECTIONS, league_view
+from bot.roblox_registration import (
+    _ADMIN_ACTIONS,
+    _OWNER_ACTIONS,
+    account_from_row,
+    refresh_owner,
+    registration_input,
+    registration_screen,
+    send_card,
+)
 from database.catalog import flag_for_country_code
 from database.league_repositories import LeagueDataError
 from database.public_statistics import PAGE_SIZE, RANKING, PublicStatistics
 from services.rating_emojis import rating_label
 from services.ratings import rating_key
+from services.roblox_accounts import RobloxUnavailable
 
 _POSITION = {"": "Все", "GK": "ГК", "CM": "ЦП", "ST": "НАП", "OTHER": "Другие"}
 _STAGE = {"": "Все", "regular": "Регулярный сезон", "playoff": "Плей-офф"}
-_ADMIN = {"admin", "requests", "verify_link", "reject_link", "minimum"}
+_ADMIN = {"admin", "minimum"} | _ADMIN_ACTIONS
 
 
 def _rating(value) -> str:
@@ -158,12 +168,6 @@ class _Input(Filter):
         return bool(session and session.input_mode)
 
 
-def _code_text(code: str) -> str:
-    return (f"Код заявки · <code>{escape(code)}</code>\n\n"
-            "Передайте код администратору через подтверждённый игровой аккаунт "
-            "или другой известный лиге канал. Заявка действует 7 дней.")
-
-
 def build_public_router() -> Router:
     router = Router(name="public_statistics")
     router.message.filter(F.chat.type == "private", F.from_user)
@@ -209,64 +213,80 @@ def build_public_router() -> Router:
 
         builder = InlineKeyboardBuilder()
         rich = None
+        avatar = ""
+        if action != "rb_revoke":
+            session.revoke_id = 0
+        if action != "rb_legacy_remove":
+            session.revoke_legacy_id = 0
         try:
-            if action in {"profile", "season_stats", "history", "own"}:
-                own_id = await app.public.own_profile(actor) if action == "own" else None
-                if action == "own" and not own_id:
+            if action in {"profile", "season_stats", "history", "own", "rb_refresh"}:
+                own = action in {"own", "rb_refresh"}
+                own_id = await app.public.own_profile(actor) if own else None
+                if own and not own_id:
                     request = await app.public.own_request(actor)
                     if request:
-                        text = "Заявка на рассмотрении.\n\n" + _code_text(request["code"])
+                        text = "Заявка на рассмотрении."
+                        if request["roblox_username"]:
+                            text += f" · {escape(request['roblox_username'])}"
                         button(builder, "Отозвать заявку", "cancel_link")
                     else:
-                        text = "<b>Мой профиль</b>\nНайдите свой игровой никнейм и подайте заявку на привязку."
-                        button(builder, "Найти игрока", "search")
+                        session.input_mode = "rb_username"
+                        session.candidate = None
+                        text = "<b>Мой профиль</b>\nВведите Username Roblox, чтобы начать регистрацию."
                 else:
-                    profile_key = PublicCB(action="profile", item=own_id) if own_id else key
+                    identifier = own_id if own else key.item
+                    linked = await app.public.account_for(identifier)
+                    if own and linked:
+                        linked = await refresh_owner(app, linked, force=action == "rb_refresh")
+                    canonical = linked["player_id"] if linked else identifier
+                    profile_key = PublicCB(action="profile" if own else action, item=canonical, page=key.page)
                     text, rich = await _profile(app, profile_key, builder)
-                    if action == "profile" and builder.export():
-                        button(builder, "Подать заявку на привязку", "link", key.item)
-                        if session.query:
-                            button(builder, "‹ К поиску", "search_page")
+                    if linked and profile_key.action == "profile":
+                        account = account_from_row(linked)
+                        meta = f"Display Name · {escape(account.display_name)}\n✓ Профиль подтверждён LTL"
+                        if not builder.export():
+                            text = f"<b>{escape(account.username)}</b>\nПодтверждённых матчей пока нет."
+                        text += "\n\n" + meta
+                        rich = rich + "\n\n" + meta if rich else None
+                        avatar = account.avatar
+                        builder.button(text="Открыть профиль Roblox", url=account.url)
+                        if own:
+                            if linked["needs_review"]:
+                                note = "\nСопоставление нового Username требует проверки администратора."
+                                text += note
+                                rich = rich + note if rich else None
+                            button(builder, "Обновить Roblox-профиль", "rb_refresh")
+                    if not linked and profile_key.action == "profile":
+                        request = await app.public.own_request(actor) if own else None
+                        if request:
+                            text += "\n\nЗаявка на Roblox-привязку на рассмотрении."
+                            button(builder, "Отозвать заявку", "cancel_link")
+                        else:
+                            button(builder, "Связать с Roblox", "rb_register")
+                    if action == "profile" and session.query:
+                        button(builder, "‹ К поиску", "search_page")
             elif action == "search":
                 session.input_mode = "search"
                 text = "<b>Поиск игрока</b>\nВведите никнейм целиком или его часть."
             elif action == "search_page":
                 text = await _search(app.public, session, key, builder)
-            elif action == "link":
-                if not await app.public.profile(key.item):
-                    raise LeagueDataError("Профиль недоступен.")
-                button(builder, "Создать заявку", "link_send", key.item)
-                text = "Создать заявку? Для привязки администратор проверит, что игровой профиль принадлежит вам."
-            elif action == "link_send":
-                text = _code_text(await app.public.request_link(actor, key.item))
-                button(builder, "Мой профиль", "own")
+            elif action in {"link", "link_send"}:
+                session.input_mode = "rb_username"
+                session.candidate = None
+                text = "<b>Регистрация LTL ID</b>\nВведите Username Roblox."
             elif action == "cancel_link":
                 await app.public.cancel(actor)
                 text = "Заявка отозвана."
-            elif action in {"requests", "verify_link", "reject_link", "minimum"}:
+                button(builder, "Мой профиль", "own")
+            elif action == "minimum":
                 _require_admin(actor, app)
-                if action == "requests":
-                    rows = await app.public.requests(key.page * PAGE_SIZE)
-                    text = "<b>Заявки на привязку</b>" if rows else "Ожидающих заявок нет."
-                    for row in rows[:PAGE_SIZE]:
-                        profile = await app.public.profile(row["player_id"])
-                        name = profile["nickname"] if profile else "Профиль недоступен"
-                        button(builder, f"Проверить · {name}", "verify_link", row["id"])
-                        button(builder, f"Отклонить · {name}", "reject_link", row["id"])
-                    page_nav(builder, key, len(rows))
-                    button(builder, "Минимум матчей в рейтинге", "minimum")
-                elif action == "verify_link":
-                    session.input_mode = "verify"
-                    session.request = key.item
-                    text = "Введите код, полученный от подтверждённого владельца игрового профиля."
-                elif action == "reject_link":
-                    await app.public.decide(key.item, actor, approve=False)
-                    text = "Заявка отклонена."
-                    button(builder, "‹ К заявкам", "requests")
-                else:
-                    session.input_mode = "minimum"
-                    text = f"Текущий минимум · {await app.public.minimum()}. Введите число от 1 до 100."
-                button(builder, "‹ В панель управления", "admin")
+                session.input_mode = "minimum"
+                text = f"Текущий минимум · {await app.public.minimum()}. Введите число от 1 до 100."
+                button(builder, "‹ К заявкам", "requests")
+            elif action in _OWNER_ACTIONS or action in _ADMIN_ACTIONS:
+                if action in _ADMIN_ACTIONS:
+                    _require_admin(actor, app)
+                text, avatar = await registration_screen(app, bot, callback.from_user, key, session, builder)
             elif action in SECTIONS or action in {"view_seasons", "view_select", "award"}:
                 text = await league_view(app, key, session, builder)
             elif action in {"rank", "metrics", "positions", "stages", "rank_seasons", "rank_clubs", "filters",
@@ -292,12 +312,15 @@ def build_public_router() -> Router:
             else:
                 await _answer(callback, "Действие недоступно.", show_alert=True)
                 return
-        except LeagueDataError as exc:
+        except (LeagueDataError, RobloxUnavailable) as exc:
             await _answer(callback, str(exc), show_alert=True)
             return
         _main_button(builder)
         markup = builder.adjust(1).as_markup()
         await _answer(callback)
+        if avatar:
+            await send_card(bot, actor, text, builder, avatar, rich=rich)
+            return
         if rich:
             try:
                 await callback.message.edit_text(rich, parse_mode="HTML", reply_markup=markup)
@@ -308,13 +331,14 @@ def build_public_router() -> Router:
         await _edit_or_send(callback, bot, text, markup)
 
     @router.message(_Input(sessions))
-    async def input_text(message: Message, app: AppContext) -> None:
+    async def input_text(message: Message, app: AppContext, bot: Bot) -> None:
         actor = message.from_user.id
         session = sessions.admit(actor)
         if session is None or not session.input_mode:
             return
         raw = message.text.strip()
         builder = InlineKeyboardBuilder()
+        avatar = ""
         if session.input_mode == "search":
             if not 1 <= len(raw) <= 64:
                 await message.answer("Введите от 1 до 64 символов.")
@@ -322,22 +346,22 @@ def build_public_router() -> Router:
             session.query = raw
             text = await _search(app.public, session, PublicCB(action="search_page"), builder)
         else:
-            _require_admin(actor, app)
+            if session.input_mode != "rb_username":
+                _require_admin(actor, app)
             try:
                 if session.input_mode == "minimum":
                     if not raw.isascii() or not raw.isdecimal() or len(raw) > 3:
                         raise LeagueDataError("Введите число от 1 до 100.")
                     await app.public.set_minimum(int(raw))
                     text = "Минимум сохранён."
+                    button(builder, "‹ К заявкам", "requests")
                 else:
-                    await app.public.decide(session.request, actor, approve=True, code=raw)
-                    text = "Привязка подтверждена."
-            except LeagueDataError as exc:
+                    text, avatar = await registration_input(app, bot, message.from_user, session, raw, builder)
+            except (LeagueDataError, RobloxUnavailable, ValueError) as exc:
                 await message.answer(str(exc))
                 return
-            button(builder, "‹ К заявкам", "requests")
         session.input_mode = ""
         _main_button(builder)
-        await message.answer(text, reply_markup=builder.adjust(1).as_markup(), parse_mode="HTML")
+        await send_card(bot, actor, text, builder, avatar)
 
     return router

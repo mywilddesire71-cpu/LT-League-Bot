@@ -47,20 +47,16 @@ async def test_public_dispatcher_search_links_and_admin_boundary(settings_factor
     await h.click(STRANGER_ID, MenuCB(action="settings").pack())
     assert h.last_answer().show_alert
 
-    await h.click(STRANGER_ID, PublicCB(action="link_send", item=player).pack())
+    # A legacy, approved link remains usable and can be upgraded from My profile.
+    code = await h.app.public.request_link(STRANGER_ID, player)
     pending = await h.app.public.own_request(STRANGER_ID)
-    assert await h.app.public.own_profile(STRANGER_ID) is None
-    await h.click(ADMIN_ID, PublicCB(action="requests").pack())
-    assert pending["code"] not in h.last_edit().text
-    await h.click(ADMIN_ID, PublicCB(action="verify_link", item=pending["id"]).pack())
-    await h.send_text(ADMIN_ID, "WRONG")
-    assert "не совпал" in h.last_text(ADMIN_ID)
-    await h.send_text(ADMIN_ID, pending["code"])
+    await h.app.public.decide(pending["id"], ADMIN_ID, approve=True, code=code)
     assert await h.app.public.own_profile(STRANGER_ID) == player
     with pytest.raises(LeagueDataError, match="уже есть привязка"):
         await h.app.public.request_link(STRANGER_ID + 1, player)
     await h.click(STRANGER_ID, PublicCB(action="own").pack())
     assert "КАПИТАН" in h.last_edit().text
+    assert "Связать с Roblox" in button_callbacks(edit_markup(h))
     await h.send_text(ADMIN_ID, "/start")
     panel = button_callbacks(h.last_send(ADMIN_ID).reply_markup)
     await h.click(ADMIN_ID, panel["Панель управления"])

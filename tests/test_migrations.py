@@ -115,7 +115,7 @@ async def test_existing_phase_01_database_is_migrated_and_data_preserved(tmp_pat
     db = Database(path)
     await db.connect()
     try:
-        assert await db.schema_version() == LATEST_VERSION == 15
+        assert await db.schema_version() == LATEST_VERSION == 16
 
         tables = {
             row["name"]
@@ -151,6 +151,7 @@ async def test_existing_phase_01_database_is_migrated_and_data_preserved(tmp_pat
             (13, "phase_08_channel_isolation"),
             (14, "phase_09_public_statistics"),
             (15, "phase_09_1_1_season_visibility"),
+            (16, "phase_09_1_2_roblox_accounts"),
         ]
         clubs_count = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         stadiums_count = await db.fetchone("SELECT COUNT(*) AS total FROM stadiums")
@@ -227,7 +228,7 @@ async def test_catalog_v4_imports_27_clubs_and_26_stadiums(tmp_path: Path) -> No
     db = Database(tmp_path / "catalog.db")
     await db.connect()
     try:
-        assert await db.schema_version() == LATEST_VERSION == 15
+        assert await db.schema_version() == LATEST_VERSION == 16
         clubs_count = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         stadiums_count = await db.fetchone("SELECT COUNT(*) AS total FROM stadiums")
         assert clubs_count is not None and clubs_count["total"] == 27
@@ -314,6 +315,7 @@ async def test_catalog_v4_imports_27_clubs_and_26_stadiums(tmp_path: Path) -> No
             (13, "phase_08_channel_isolation"),
             (14, "phase_09_public_statistics"),
             (15, "phase_09_1_1_season_visibility"),
+            (16, "phase_09_1_2_roblox_accounts"),
         ]
     finally:
         await db.close()
@@ -371,7 +373,7 @@ async def test_v4_preserves_user_clubs_and_stadiums_and_skips_duplicates(
     db = Database(path)
     await db.connect()
     try:
-        assert await db.schema_version() == 15
+        assert await db.schema_version() == 16
         clubs_total = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         # 26 новых клубов каталога (Арсенал пропущен) + 2 пользовательских.
         assert clubs_total is not None and clubs_total["total"] == 28
@@ -433,7 +435,7 @@ async def test_catalog_clubs_are_not_restored_after_deletion_and_reopen(
     db2 = Database(path)
     await db2.connect()
     try:
-        assert await db2.schema_version() == 15
+        assert await db2.schema_version() == 16
         total = await db2.fetchone("SELECT COUNT(*) AS total FROM clubs")
         assert total is not None and total["total"] == 27
         arsenal = await db2.fetchone("SELECT id FROM clubs WHERE full_name = 'Арсенал'")
@@ -478,3 +480,27 @@ async def test_v4_failure_rolls_back_alter_and_catalog_inserts(
         assert [row[0] for row in versions] == [1, 2, 3]
     finally:
         await connection.close()
+
+
+async def test_v16_preserves_legacy_links_and_cancels_pending_codes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "legacy-links.db"
+    async with aiosqlite.connect(path) as connection:
+        with monkeypatch.context() as legacy:
+            legacy.setattr(migrations_module, "MIGRATIONS", migrations_module.MIGRATIONS[:-1])
+            await apply_migrations(connection)
+        await connection.execute("INSERT INTO public_players VALUES (1, 'fixture')")
+        await connection.execute("INSERT INTO public_profile_links VALUES ('test', 1, 123)")
+        await connection.execute("""
+            INSERT INTO public_link_requests (scope, player_id, telegram_id, code, state, created_at)
+            VALUES ('test', 1, 123, 'legacy', 'approved', '2026-01-01'),
+                   ('test', 1, 456, 'legacy', 'pending', '2026-01-01')
+        """)
+        await connection.commit()
+
+        assert await apply_migrations(connection) == [16]
+        async with connection.execute("SELECT player_id, telegram_id, roblox_id FROM public_profile_links") as cursor:
+            assert await cursor.fetchall() == [(1, 123, None)]
+        async with connection.execute("SELECT state FROM public_link_requests ORDER BY id") as cursor:
+            assert await cursor.fetchall() == [("approved",), ("cancelled",)]

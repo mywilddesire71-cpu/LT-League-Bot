@@ -8,6 +8,7 @@ from aiogram.filters.callback_data import CallbackData
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from database.public_statistics import PAGE_SIZE, RankingFilters
+from services.roblox_accounts import RobloxAccount
 
 
 class PublicCB(CallbackData, prefix="public"):
@@ -22,6 +23,9 @@ class PublicSession:
     budget: float = 16
     input_mode: str = ""
     request: int = 0
+    candidate: RobloxAccount | None = None
+    revoke_id: int = 0
+    revoke_legacy_id: int = 0
     query: str = ""
     view_season: int = 0
     section: str = "table"

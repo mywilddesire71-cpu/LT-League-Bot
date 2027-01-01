@@ -24,6 +24,7 @@ from publishers.telethon_mtproto import TelethonPublisher
 from services.channel_routing import ChannelRouting
 from services.publication_media import PublicationMedia
 from services.publishing import PublishingService
+from services.roblox_accounts import RobloxAccounts
 
 
 @dataclass(slots=True)
@@ -47,6 +48,7 @@ class AppContext:
     media: PublicationMedia
     routing: ChannelRouting
     public: PublicStatistics
+    roblox: RobloxAccounts
 
     @classmethod
     def create(
@@ -91,4 +93,5 @@ class AppContext:
             media=PublicationMedia(db, settings.data_dir / "media"),
             routing=routing,
             public=PublicStatistics(db, settings.production_channel_id, settings.test_channel_id),
+            roblox=RobloxAccounts(),
         )

@@ -900,6 +900,38 @@ MIGRATIONS: tuple[Migration, ...] = (
         ALTER TABLE seasons ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1 CHECK(is_public IN (0,1));
         ALTER TABLE seasons ADD COLUMN awaiting_switch INTEGER NOT NULL DEFAULT 0 CHECK(awaiting_switch IN (0,1));
     """),
+    Migration(version=16, name="phase_09_1_2_roblox_accounts", sql="""
+        ALTER TABLE public_profile_links ADD COLUMN roblox_id INTEGER;
+        CREATE UNIQUE INDEX ix_public_link_roblox ON public_profile_links(scope,roblox_id) WHERE roblox_id IS NOT NULL;
+        CREATE INDEX ix_public_roblox_owner ON public_profile_links(roblox_id,telegram_id) WHERE roblox_id IS NOT NULL;
+        CREATE INDEX ix_public_telegram_owner ON public_profile_links(telegram_id,roblox_id) WHERE roblox_id IS NOT NULL;
+        ALTER TABLE public_link_requests ADD COLUMN roblox_id INTEGER;
+        ALTER TABLE public_link_requests ADD COLUMN roblox_username TEXT NOT NULL DEFAULT '';
+        ALTER TABLE public_link_requests ADD COLUMN roblox_display TEXT NOT NULL DEFAULT '';
+        ALTER TABLE public_link_requests ADD COLUMN roblox_avatar TEXT NOT NULL DEFAULT '';
+        ALTER TABLE public_link_requests ADD COLUMN telegram_label TEXT NOT NULL DEFAULT '';
+        UPDATE public_link_requests SET state='cancelled' WHERE state='pending' AND roblox_id IS NULL;
+        CREATE UNIQUE INDEX ix_public_request_roblox ON public_link_requests(scope,roblox_id)
+            WHERE state='pending' AND roblox_id IS NOT NULL;
+        CREATE TABLE public_roblox_accounts (
+            scope TEXT NOT NULL, roblox_id INTEGER NOT NULL, username TEXT NOT NULL,
+            username_key TEXT NOT NULL, display_name TEXT NOT NULL, avatar_url TEXT NOT NULL,
+            checked_at TEXT NOT NULL, needs_review INTEGER NOT NULL DEFAULT 0 CHECK(needs_review IN (0,1)),
+            PRIMARY KEY(scope,roblox_id)
+        );
+        CREATE TABLE public_roblox_names (
+            scope TEXT NOT NULL, roblox_id INTEGER NOT NULL, username_key TEXT NOT NULL,
+            username TEXT NOT NULL, first_seen TEXT NOT NULL,
+            PRIMARY KEY(scope,roblox_id,username_key),
+            FOREIGN KEY(scope,roblox_id) REFERENCES public_roblox_accounts(scope,roblox_id) ON DELETE CASCADE
+        );
+        CREATE TABLE public_roblox_aliases (
+            scope TEXT NOT NULL, roblox_id INTEGER NOT NULL, player_id INTEGER NOT NULL REFERENCES public_players(id),
+            PRIMARY KEY(scope,player_id),
+            FOREIGN KEY(scope,roblox_id) REFERENCES public_roblox_accounts(scope,roblox_id) ON DELETE CASCADE
+        );
+        CREATE INDEX ix_roblox_alias_account ON public_roblox_aliases(scope,roblox_id);
+    """),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
