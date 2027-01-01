@@ -145,6 +145,10 @@ def schedule_overview_keyboard(
         ),
     )
     if open_status:
+        builder.row(InlineKeyboardButton(
+            text="Поменять матчи местами",
+            callback_data=ScheduleCB(action="swap_rounds", season_id=season.id).pack(),
+        ))
         builder.row(
             InlineKeyboardButton(
                 text="🔄 Перегенерировать",

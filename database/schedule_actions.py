@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -49,6 +49,7 @@ from services.schedule_models import (
 
 UNSET = object()
 
+OP_SWAP = "swap_times"
 OP_EDIT = "edit"
 OP_POSTPONE_MATCH = "postpone_match"
 OP_POSTPONE_ROUND = "postpone_round"
@@ -59,6 +60,7 @@ OP_START_TIME = "start_time"
 OP_SEASON_START = "season_start"
 
 _OP_ACTIONS: dict[str, str] = {
+    OP_SWAP: "match_times_swapped",
     OP_EDIT: "match_edited",
     OP_POSTPONE_MATCH: "match_postponed",
     OP_POSTPONE_ROUND: "round_postponed",
@@ -69,6 +71,7 @@ _OP_ACTIONS: dict[str, str] = {
     OP_SEASON_START: "season_start_changed",
 }
 _OP_TITLES: dict[str, str] = {
+    OP_SWAP: "Обмен временем двух матчей",
     OP_EDIT: "Ручное изменение матча",
     OP_POSTPONE_MATCH: "Перенос матча",
     OP_POSTPONE_ROUND: "Перенос тура",
@@ -121,6 +124,16 @@ def _start_signature(season: SeasonRecord, version: ScheduleVersionRecord, plan:
             [row.match_id, row.old_date.isoformat(), row.old_time.isoformat(), row.old_status, row.new_date.isoformat()]
             for row in plan.changes
         ],
+    ]
+
+
+def _swap_signature(version: ScheduleVersionRecord, plan: _OperationPlan) -> list:
+    return [
+        version.id,
+        [[item.match_id, item.old_date.isoformat(), item.old_time.isoformat(), item.old_status]
+         for item in plan.changes],
+        [[item.match_id, item.kickoff_at.isoformat(), item.lineup_deadline_at.isoformat()]
+         for item in plan.updates],
     ]
 
 
@@ -184,6 +197,8 @@ class ScheduleActionsMixin:
         plan = self._build_plan(season, version, settings, matches, params)
         if plan.new_start is not None:
             params = {**params, "start_signature": _start_signature(season, version, plan)}
+        if params.get("op") == OP_SWAP:
+            params = {**params, "swap_signature": _swap_signature(version, plan)}
         return self._to_preview(plan, params)
 
     async def change_start_without_schedule(
@@ -217,6 +232,8 @@ class ScheduleActionsMixin:
             if plan.conflicts:
                 raise ScheduleConflictError(" ".join(plan.conflicts))
             if plan.new_start and params.get("start_signature") != _start_signature(season, version, plan):
+                raise InvalidStateError("Расписание изменилось. Откройте предпросмотр заново.")
+            if params.get("op") == OP_SWAP and params.get("swap_signature") != _swap_signature(version, plan):
                 raise InvalidStateError("Расписание изменилось. Откройте предпросмотр заново.")
             if not plan.changes and not plan.new_start:
                 raise ScheduleError("Изменения не выбраны: расписание останется прежним.")
@@ -644,7 +661,24 @@ class ScheduleActionsMixin:
                 return date.today()
             return min(editable_dates)
 
-        if op == OP_EDIT:
+        if op == OP_SWAP:
+            first = by_id.get(params.get("first_id"))
+            second = by_id.get(params.get("second_id"))
+            if first is None or second is None:
+                raise NotFoundError("Оба матча должны быть в текущем расписании сезона.")
+            if first.id == second.id or first.round_id != second.round_id:
+                raise ScheduleError("Выберите два разных матча одного тура.")
+            now = utc_now()
+            if any(not match.is_editable or match.kickoff_at <= now for match in (first, second)):
+                raise ScheduleError("Оба матча должны быть запланированы и ещё не начаться.")
+            for match, slot in ((first, second), (second, first)):
+                update = update_for(match, new_date=slot.match_date, new_time=slot.start_time)
+                if update.kickoff_at <= now:
+                    raise ScheduleError("Новый слот уже начался.")
+                targets[match.id] = replace(
+                    update, status=match.status, original_date=match.original_date, original_time=match.original_time,
+                )
+        elif op == OP_EDIT:
 
             def build_edit(match: ScheduleMatchRecord) -> _MatchUpdate:
                 new_date = params.get("match_date")
@@ -1050,6 +1084,9 @@ class ScheduleActionsMixin:
             if old_start and entry.after.get("season_start") != season.start_date.isoformat():
                 raise InvalidStateError("Дата начала уже изменена. Повторно откройте историю расписания.")
             updates: list[tuple[dict[str, Any], ScheduleMatchRecord]] = []
+            swap = entry.action == _OP_ACTIONS[OP_SWAP]
+            swapped_slots = {item["id"]: (item["match_date"], item["start_time"])
+                             for item in entry.after.get("matches", [])} if swap else {}
             for raw in snapshots:
                 if not isinstance(raw, dict) or "id" not in raw:
                     raise LeagueDataError("Повреждён снимок матча в истории расписания.")
@@ -1064,6 +1101,17 @@ class ScheduleActionsMixin:
                         f"({current.home_label} — {current.away_label}) уже имеет статус "
                         f"«{current.status_label}» и защищён от автоматического изменения."
                     )
+                if swap:
+                    slot = (current.match_date.isoformat(), current.start_time.strftime("%H:%M"))
+                    if current.kickoff_at <= utc_now() or slot != swapped_slots.get(current.id):
+                        raise InvalidStateError("Матч уже начался или его время изменилось. Отмена обмена невозможна.")
+                    restored = compute_kickoff_utc(
+                        date.fromisoformat(raw["match_date"]), time.fromisoformat(raw["start_time"]),
+                        season.settings.timezone,
+                    )
+                    if restored <= utc_now():
+                        raise InvalidStateError("Исходный слот уже начался. Отмена обмена невозможна.")
+                    raw = {**snapshot_match(current), "match_date": raw["match_date"], "start_time": raw["start_time"]}
                 updates.append((raw, current))
             now = utc_now().isoformat()
             changes_payload: list[dict[str, Any]] = []
@@ -1179,6 +1227,8 @@ class ScheduleActionsMixin:
             match = await self.get_match(int(raw["id"]))
             if match is None:
                 return entry, f"Матч #{raw['id']} больше не существует."
+            if entry.action == _OP_ACTIONS[OP_SWAP] and match.kickoff_at <= utc_now():
+                return entry, "Один из матчей уже начался. Отмена обмена невозможна."
             if match.is_protected:
                 return (
                     entry,

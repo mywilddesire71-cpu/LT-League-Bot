@@ -182,7 +182,7 @@ async def _store_pending(
     params: dict[str, Any],
     back_callback: str,
 ) -> str:
-    token = token_hex(4) if params.get("op") in ("season_start", "season_start_without_schedule") else ""
+    token = token_hex(4) if params.get("op") in ("season_start", "season_start_without_schedule", "swap_times") else ""
     await state.set_state(ScheduleStates.confirm)
     await state.set_data(
         {
@@ -332,8 +332,10 @@ async def _show_round(
         return
     matches = await app.schedule.matches_for_round(season_id, round_number)
     builder = InlineKeyboardBuilder()
+    multiple_dates = len({item.match_date for item in matches}) > 1
     for item in matches:
-        builder.button(text=f"{item.start_time:%H:%M} · {item.home_label} — {item.away_label}",
+        day = f"{item.match_date:%d.%m} " if multiple_dates else ""
+        builder.button(text=f"{day}{item.start_time:%H:%M} · {item.home_label} — {item.away_label}",
                        callback_data=MatchCB(action="view", match_id=item.id))
     builder.adjust(1)
     rounds = await app.schedule.rounds(season_id)
@@ -349,6 +351,9 @@ async def _show_round(
         builder.row(*nav)
     builder.row(InlineKeyboardButton(text="Опубликовать расписание", callback_data=SchedulePublishCB(
         action="preview", season_id=season_id, round_number=round_number,
+    ).pack()))
+    builder.row(InlineKeyboardButton(text="Поменять матчи местами", callback_data=ScheduleCB(
+        action="swap_rounds", season_id=season_id,
     ).pack()))
     builder.row(InlineKeyboardButton(text="Дополнительно", callback_data=ScheduleCB(
         action="round_more", season_id=season_id, value=str(round_number),
@@ -624,7 +629,106 @@ def _prompt_cancel_default(data: dict[str, Any]) -> str:
 # --- Регистрация обработчиков ------------------------------------------------
 
 
+async def _swap_result_keyboard(app: AppContext, season_id: int, round_number: int, *, undo_id: int | None = None):
+    builder = InlineKeyboardBuilder()
+    channel = str(app.routing.current.channel)
+    prefix = f"schedule:{season_id}:{round_number}:"
+    published = await app.db.fetchone(
+        "SELECT 1 FROM publication_delivery WHERE channel_id=? AND state='sent' AND delivery_key GLOB ? LIMIT 1",
+        (channel, prefix + "*"),
+    )
+    if published:
+        builder.button(text="Опубликовать обновлённое расписание", callback_data=SchedulePublishCB(
+            action="preview", season_id=season_id, round_number=round_number,
+        ))
+    if undo_id is not None:
+        builder.button(text="Отменить обмен", callback_data=ScheduleCB(
+            action="undo_preview", season_id=season_id, value=str(undo_id),
+        ))
+    builder.button(text="⬅️ К туру", callback_data=ScheduleCB(
+        action="round", season_id=season_id, value=str(round_number),
+    ))
+    return builder.adjust(1).as_markup()
+
+
 def register_schedule_handlers(router: Router) -> None:
+    @router.callback_query(ScheduleCB.filter(F.action.in_({"swap_rounds", "swap_pick", "swap_second", "swap_preview"})))
+    async def on_swap(
+        callback: CallbackQuery, callback_data: ScheduleCB, state: FSMContext, app: AppContext, bot: Bot,
+    ) -> None:
+        _require_admin(callback.from_user.id, app)
+        await state.clear()
+        key = callback_data
+        builder = InlineKeyboardBuilder()
+        if key.action == "swap_rounds":
+            rounds = await app.schedule.rounds(key.season_id)
+            items, page = _page_slice(rounds, key.page, 8)
+            for item in items:
+                builder.button(text=item.title, callback_data=key.model_copy(update={
+                    "action": "swap_pick", "value": str(item.round_number),
+                }))
+            builder.adjust(1)
+            for target, label in ((page - 1, "◀ Назад"), (page + 1, "Далее ▶")):
+                if 1 <= target <= _pages(len(rounds), 8):
+                    builder.button(text=label, callback_data=key.model_copy(update={"page": target}))
+            builder.button(text="⬅️ К расписанию", callback_data=MenuCB(action="schedule"))
+            title = "Выберите тур" if rounds else "Сначала создайте расписание."
+        else:
+            values = key.value.split("~")
+            count = {"swap_pick": 1, "swap_second": 2, "swap_preview": 3}[key.action]
+            if len(values) != count or not all(item.isdecimal() for item in values):
+                await _answer(callback, "Выберите тур и матчи заново.", show_alert=True)
+                return
+            round_number = int(values[0])
+            first_id = int(values[1]) if count > 1 else None
+            matches = await app.schedule.matches_for_round(key.season_id, round_number)
+            now = datetime.now(UTC)
+            choices = [item for item in matches if item.is_editable and item.kickoff_at > now]
+            ids = {item.id for item in choices}
+            if len(ids) < 2 or (first_id is not None and first_id not in ids):
+                await _answer(callback, "Нужны два ещё не начавшихся матча одного тура.", show_alert=True)
+                return
+            if key.action == "swap_preview":
+                second_id = int(values[2])
+                if second_id not in ids or second_id == first_id:
+                    await _answer(callback, "Выберите другой матч этого тура.", show_alert=True)
+                    return
+                try:
+                    preview = await app.schedule.preview_operation(
+                        key.season_id, {"op": "swap_times", "first_id": first_id, "second_id": second_id},
+                    )
+                except (ScheduleError, LeagueDataError, ValueError) as exc:
+                    await _answer(callback, str(exc)[:180], show_alert=True)
+                    return
+                back = ScheduleCB(action="round", season_id=key.season_id, value=str(round_number))
+                if preview.can_apply:
+                    token = await _store_pending(state, key.season_id, preview.extra["params"], back.pack())
+                    builder.button(text="✅ Подтвердить", callback_data=ScheduleCB(
+                        action="confirm_op", season_id=key.season_id, value=token,
+                    ))
+                builder.button(text="❌ Отмена", callback_data=back)
+                await _answer(callback)
+                await _edit_or_send(callback, bot, format_change_preview(preview), builder.adjust(1).as_markup())
+                return
+            for match in choices:
+                if match.id == first_id:
+                    continue
+                builder.button(
+                    text=f"{match.match_date:%d.%m} {match.start_time:%H:%M} · {match.home_label} — {match.away_label}",
+                    callback_data=key.model_copy(update={
+                        "action": "swap_preview" if first_id else "swap_second",
+                        "value": f"{key.value}~{match.id}",
+                    }),
+                )
+            builder.button(text="⬅️ Назад", callback_data=ScheduleCB(
+                action="swap_pick" if first_id else "swap_rounds", season_id=key.season_id,
+                page=key.page, value=str(round_number) if first_id else "",
+            ))
+            title = "Выберите второй матч" if first_id else "Выберите первый матч"
+        await _answer(callback)
+        await _edit_or_send(callback, bot, f"<b>{title}</b>", builder.adjust(1).as_markup())
+
+
     # --- Вход в раздел -------------------------------------------------------
 
     @router.callback_query(MenuCB.filter(F.action == "schedule"))
@@ -1016,6 +1120,9 @@ def register_schedule_handlers(router: Router) -> None:
         except (ScheduleError, LeagueDataError) as exc:
             await _answer(callback, str(exc), show_alert=True)
             return
+        if callback_data.value and (entry is None or callback_data.value != str(entry.id)):
+            await _answer(callback, "После обмена появились другие изменения. Откройте историю.", show_alert=True)
+            return
         if entry is None:
             await _edit_or_send(
                 callback,
@@ -1052,16 +1159,21 @@ def register_schedule_handlers(router: Router) -> None:
             await _answer(callback, "Некорректная запись истории.", show_alert=True)
             return
         try:
-            entry = await app.schedule.undo_last(
-                callback_data.season_id,
-                actor_id=callback.from_user.id,
-                history_id=history_id,
-            )
+            async with app.automation.dispatch_lock:
+                entry = await app.schedule.undo_last(
+                    callback_data.season_id, actor_id=callback.from_user.id, history_id=history_id,
+                )
+            app.automation.wake.set()
         except (ScheduleError, LeagueDataError, ValueError) as exc:
             await _answer(callback, str(exc), show_alert=True)
             await _show_overview(callback, bot, app, callback_data.season_id)
             return
         await _answer(callback, "Изменение расписания отменено")
+        original = await app.schedule.history_entry(history_id)
+        if original and original.action == "match_times_swapped":
+            markup = await _swap_result_keyboard(app, original.season_id, original.changes[0]["round_number"])
+            await _edit_or_send(callback, bot, format_undo_result(entry), markup)
+            return
         await _edit_or_send(
             callback,
             bot,
@@ -2124,9 +2236,15 @@ def register_schedule_handlers(router: Router) -> None:
                 )
                 text = "✅ Дата начала сохранена. Она будет использована при генерации расписания."
             else:
-                entry = await app.schedule.apply_operation(
-                    callback_data.season_id, params, actor_id=callback.from_user.id
-                )
+                if params.get("op") == "swap_times":
+                    async with app.automation.dispatch_lock:
+                        entry = await app.schedule.apply_operation(
+                            callback_data.season_id, params, actor_id=callback.from_user.id,
+                        )
+                else:
+                    entry = await app.schedule.apply_operation(
+                        callback_data.season_id, params, actor_id=callback.from_user.id,
+                    )
                 text = format_operation_result(entry)
             app.automation.wake.set()
         except (ScheduleError, LeagueDataError, ValueError) as exc:
@@ -2136,6 +2254,10 @@ def register_schedule_handlers(router: Router) -> None:
                 "⚠️ <b>Изменение не применено</b>\n\n" + esc(str(exc)),
                 result_keyboard(callback_data.season_id),
             )
+            return
+        if params.get("op") == "swap_times":
+            markup = await _swap_result_keyboard(app, entry.season_id, entry.changes[0]["round_number"], undo_id=entry.id)
+            await _edit_or_send(callback, bot, text, markup)
             return
         await _edit_or_send(
             callback,

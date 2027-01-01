@@ -57,6 +57,7 @@ STAGE_REGULAR = "regular"
 STAGE_PLAYOFF = "playoff"
 
 SCHEDULE_CHANGE_ACTIONS: dict[str, str] = {
+    "match_times_swapped": "Обмен временем двух матчей",
     "match_edited": "Ручное изменение матча",
     "match_postponed": "Перенос матча",
     "round_postponed": "Перенос тура",

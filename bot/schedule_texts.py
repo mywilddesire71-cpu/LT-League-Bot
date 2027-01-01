@@ -406,7 +406,9 @@ def format_change_preview(preview: ChangePreview, *, max_lines: int = 20) -> str
                 lines.append(esc(note))
             lines.append("")
         lines.append(
-            "Нажмите «✅ Применить», чтобы сохранить изменения в расписании. "
+            ("Нажмите «✅ Подтвердить», чтобы обменять слоты. "
+             if preview.action == "match_times_swapped"
+             else "Нажмите «✅ Применить», чтобы сохранить изменения в расписании. ") +
             "До подтверждения ничего не меняется."
         )
     else:
