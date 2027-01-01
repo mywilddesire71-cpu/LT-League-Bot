@@ -74,6 +74,7 @@ from services.result_models import (
     PlayerDraft,
     lineups_from_payload,
     nickname_key,
+    position_group,
 )
 from services.results_logic import (
     ResultDraftError,
@@ -579,9 +580,13 @@ class ResultsRepository:
                 ),
             )
         for order, player in enumerate(payload.players):
+            key = nickname_key(player.nickname)
+            if key:
+                await tx.execute("INSERT OR IGNORE INTO public_players(nickname_key) VALUES (?)", (key,))
             await tx.execute(
                 "INSERT INTO match_player_stats (result_id, player_key, nickname, team_side, "
-                "position, goals, assists, saves, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "position, goals, assists, saves, sort_order, nickname_key, position_group) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     result_id,
                     player.key,
@@ -592,6 +597,8 @@ class ResultsRepository:
                     int(player.assists),
                     int(player.saves),
                     order,
+                    key,
+                    position_group(player.position),
                 ),
             )
             for half_key, values in player.half_stats.items():

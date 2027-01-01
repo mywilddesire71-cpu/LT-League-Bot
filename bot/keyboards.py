@@ -26,6 +26,7 @@ from bot.callbacks import (
     StadiumCB,
     TemplateCB,
 )
+from bot.public_navigation import PublicCB
 from database.league_repositories import (
     ClubRecord,
     EmojiRecord,
@@ -172,6 +173,7 @@ def settings_keyboard() -> InlineKeyboardMarkup:
         ("Формула рейтингов", RatingsCB(action="formula").pack()),
         ("Резервные копии", MenuCB(action="backup").pack()),
         ("Канал публикаций", MenuCB(action="channel").pack()),
+        ("Публичная статистика и привязки", PublicCB(action="requests").pack()),
         ("Готовность сезона", MenuCB(action="readiness").pack()),
         ("🔧 Диагностика", MenuCB(action="diagnostics").pack()),
         ("⬅️ Главное меню", MenuCB(action="menu").pack()),

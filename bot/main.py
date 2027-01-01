@@ -16,6 +16,7 @@ from bot.automation_runtime import AutomationRuntime
 from bot.context import AppContext
 from bot.handlers import build_admin_router, build_league_router
 from bot.handlers.automation_ui import build_discussion_router
+from bot.handlers.public import build_public_router
 from config.logging import setup_logging
 from config.runtime import instance
 from config.settings import ConfigError, Settings, load_settings
@@ -36,6 +37,7 @@ async def run_bot(settings: Settings) -> None:
         context.automation.scope = context.routing.current.scope
         dispatcher["app"] = context
         dispatcher.include_router(build_discussion_router())
+        dispatcher.include_router(build_public_router())
         dispatcher.include_router(build_admin_router(settings.admin_ids))
         dispatcher.include_router(build_league_router(settings.admin_ids))
         automation = asyncio.create_task(AutomationRuntime(context, bot).run())

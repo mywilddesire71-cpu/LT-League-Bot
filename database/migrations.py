@@ -29,6 +29,7 @@ import aiosqlite
 
 from database.catalog import CATALOG_CLUBS, catalog_migration_sql
 from services.ratings import DEFAULT_FORMULA
+from services.result_models import nickname_key, position_group
 
 logger = logging.getLogger(__name__)
 
@@ -858,6 +859,43 @@ MIGRATIONS: tuple[Migration, ...] = (
         DROP TABLE previous_result_publication_status;
         CREATE INDEX idx_result_publications_result ON result_publication_status (result_id, id);
     """),
+    Migration(version=14, name="phase_09_public_statistics", sql="""
+        ALTER TABLE match_player_stats ADD COLUMN nickname_key TEXT NOT NULL DEFAULT '';
+        ALTER TABLE match_player_stats ADD COLUMN position_group TEXT NOT NULL DEFAULT '';
+        UPDATE match_player_stats SET nickname_key=lt_nickname_key(nickname), position_group=lt_position_group(position);
+        CREATE INDEX ix_public_player_appearances ON match_player_stats(nickname_key, result_id);
+        CREATE TABLE public_players (
+            id INTEGER PRIMARY KEY,
+            nickname_key TEXT NOT NULL UNIQUE
+        );
+        INSERT INTO public_players(nickname_key)
+        SELECT DISTINCT nickname_key FROM match_player_stats WHERE nickname_key <> '' ORDER BY nickname_key;
+        CREATE TABLE public_profile_links (
+            scope TEXT NOT NULL,
+            player_id INTEGER NOT NULL REFERENCES public_players(id),
+            telegram_id INTEGER NOT NULL,
+            PRIMARY KEY(scope, player_id),
+            UNIQUE(scope, telegram_id)
+        );
+        CREATE TABLE public_link_requests (
+            id INTEGER PRIMARY KEY,
+            scope TEXT NOT NULL,
+            player_id INTEGER NOT NULL REFERENCES public_players(id),
+            telegram_id INTEGER NOT NULL,
+            code TEXT NOT NULL,
+            state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected','cancelled','expired')),
+            created_at TEXT NOT NULL,
+            decided_at TEXT,
+            decided_by INTEGER
+        );
+        CREATE UNIQUE INDEX ix_public_link_pending_user ON public_link_requests(scope, telegram_id)
+            WHERE state='pending';
+        CREATE INDEX ix_public_link_queue ON public_link_requests(scope, state, id);
+        CREATE TABLE public_statistics_settings (
+            scope TEXT PRIMARY KEY,
+            min_matches INTEGER NOT NULL CHECK(min_matches BETWEEN 1 AND 100)
+        );
+    """),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
@@ -877,6 +915,8 @@ async def _applied_versions(connection: aiosqlite.Connection) -> set[int]:
 
 async def apply_migrations(connection: aiosqlite.Connection) -> list[int]:
     """Применяет недостающие миграции и возвращает список применённых версий."""
+    await connection.create_function("lt_nickname_key", 1, nickname_key, deterministic=True)
+    await connection.create_function("lt_position_group", 1, position_group, deterministic=True)
     await connection.execute(
         """
         CREATE TABLE IF NOT EXISTS schema_migrations (

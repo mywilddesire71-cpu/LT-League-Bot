@@ -67,9 +67,11 @@ async def run(folder: Path) -> None:
         from bot.context import AppContext
         from bot.handlers import build_admin_router, build_league_router
         from bot.handlers.automation_ui import build_discussion_router
+        from bot.handlers.public import build_public_router
         from bot.schedule_publication import styled_schedule
         from config.settings import Settings
         from database.db import Database
+        from database.public_statistics import RankingFilters
         from publishers.telethon_mtproto import TelethonPublisher
         from services.league_models import default_season_settings
         from services.results_logic import parse_manual_result_text
@@ -109,6 +111,7 @@ async def run(folder: Path) -> None:
         app = AppContext.create(config, db, telethon_publisher=publisher)
         dispatcher = Dispatcher(storage=MemoryStorage(), app=app)
         dispatcher.include_router(build_discussion_router())
+        dispatcher.include_router(build_public_router())
         dispatcher.include_router(build_admin_router(config.admin_ids))
         dispatcher.include_router(build_league_router(config.admin_ids))
         runtime = AutomationRuntime(app, bot)
@@ -138,6 +141,11 @@ async def run(folder: Path) -> None:
             data = await app.results.standings_data(season.id)
             assert compute_standings(data.participants, data.matches, settings=season.settings,
                                      replacements=data.replacements)
+        with stage("Public search, profile and ranking"):
+            for _ in range(20):
+                player, = await app.public.search("Forward")
+                assert await app.public.profile(player["player_id"])
+                assert await app.public.ranking(RankingFilters())
         # Generate the fixture in a different process to avoid retaining Pillow encoder memory.
         import subprocess
         import sys

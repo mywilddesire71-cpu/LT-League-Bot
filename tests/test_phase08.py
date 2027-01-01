@@ -202,6 +202,6 @@ async def test_bot_shutdown_releases_sqlite_and_bot_session(settings_factory, mo
     reopened = Database(settings.database_path)
     await reopened.connect()
     try:
-        assert await reopened.schema_version() == 13
+        assert await reopened.schema_version() == 14
     finally:
         await reopened.close()

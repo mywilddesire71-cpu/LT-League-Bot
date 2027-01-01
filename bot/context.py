@@ -14,6 +14,7 @@ from database.league_repositories import (
     SeasonRepository,
     StadiumRepository,
 )
+from database.public_statistics import PublicStatistics
 from database.repositories import PublicationRepository, TemplateRepository
 from database.results_repositories import ResultsRepository
 from database.schedule_repositories import ScheduleRepository
@@ -45,6 +46,7 @@ class AppContext:
     automation: AutomationRepository
     media: PublicationMedia
     routing: ChannelRouting
+    public: PublicStatistics
 
     @classmethod
     def create(
@@ -88,4 +90,5 @@ class AppContext:
             automation=AutomationRepository(db),
             media=PublicationMedia(db, settings.data_dir / "media"),
             routing=routing,
+            public=PublicStatistics(db, settings.production_channel_id, settings.test_channel_id),
         )

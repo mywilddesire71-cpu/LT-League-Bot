@@ -115,7 +115,7 @@ async def test_existing_phase_01_database_is_migrated_and_data_preserved(tmp_pat
     db = Database(path)
     await db.connect()
     try:
-        assert await db.schema_version() == LATEST_VERSION == 13
+        assert await db.schema_version() == LATEST_VERSION == 14
 
         tables = {
             row["name"]
@@ -149,6 +149,7 @@ async def test_existing_phase_01_database_is_migrated_and_data_preserved(tmp_pat
             (11, "phase_06_2_publication_media"),
             (12, "phase_07_club_display_names"),
             (13, "phase_08_channel_isolation"),
+            (14, "phase_09_public_statistics"),
         ]
         clubs_count = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         stadiums_count = await db.fetchone("SELECT COUNT(*) AS total FROM stadiums")
@@ -225,7 +226,7 @@ async def test_catalog_v4_imports_27_clubs_and_26_stadiums(tmp_path: Path) -> No
     db = Database(tmp_path / "catalog.db")
     await db.connect()
     try:
-        assert await db.schema_version() == LATEST_VERSION == 13
+        assert await db.schema_version() == LATEST_VERSION == 14
         clubs_count = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         stadiums_count = await db.fetchone("SELECT COUNT(*) AS total FROM stadiums")
         assert clubs_count is not None and clubs_count["total"] == 27
@@ -310,6 +311,7 @@ async def test_catalog_v4_imports_27_clubs_and_26_stadiums(tmp_path: Path) -> No
             (11, "phase_06_2_publication_media"),
             (12, "phase_07_club_display_names"),
             (13, "phase_08_channel_isolation"),
+            (14, "phase_09_public_statistics"),
         ]
     finally:
         await db.close()
@@ -367,7 +369,7 @@ async def test_v4_preserves_user_clubs_and_stadiums_and_skips_duplicates(
     db = Database(path)
     await db.connect()
     try:
-        assert await db.schema_version() == 13
+        assert await db.schema_version() == 14
         clubs_total = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         # 26 новых клубов каталога (Арсенал пропущен) + 2 пользовательских.
         assert clubs_total is not None and clubs_total["total"] == 28
@@ -429,7 +431,7 @@ async def test_catalog_clubs_are_not_restored_after_deletion_and_reopen(
     db2 = Database(path)
     await db2.connect()
     try:
-        assert await db2.schema_version() == 13
+        assert await db2.schema_version() == 14
         total = await db2.fetchone("SELECT COUNT(*) AS total FROM clubs")
         assert total is not None and total["total"] == 27
         arsenal = await db2.fetchone("SELECT id FROM clubs WHERE full_name = 'Арсенал'")
