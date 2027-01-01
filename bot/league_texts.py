@@ -187,6 +187,7 @@ def format_season_card(season: SeasonRecord) -> str:
         f"🏆 <b>Сезон {esc(season_title(season))}</b>",
         f"Статус: <b>{esc(status_label(season.status))}</b> · "
         f"старт: <b>{esc(format_date(season.start_date))}</b>",
+        "Публичная статистика · " + ("видимость включена" if season.is_public else "сезон скрыт"),
         f"Создан: {esc(season.created_at.strftime('%d.%m.%Y %H:%M'))} UTC · "
         f"участников: <b>{season.active_participants_count}</b> "
         f"из <b>{settings.clubs_count}</b>",

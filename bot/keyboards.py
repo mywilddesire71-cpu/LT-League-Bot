@@ -234,6 +234,11 @@ def season_card_keyboard(season: SeasonRecord) -> InlineKeyboardMarkup:
         text="📜 История",
         callback_data=SeasonCB(action="history", season_id=season.id),
     )
+    builder.button(text="Переименовать", callback_data=SeasonCB(action="rename", season_id=season.id))
+    builder.button(
+        text="Скрыть из статистики" if season.is_public else "Восстановить видимость",
+        callback_data=SeasonCB(action="hide" if season.is_public else "restore_visibility", season_id=season.id),
+    )
     if season.status in (SEASON_STATUS_DRAFT, SEASON_STATUS_ACTIVE):
         builder.button(text="📅 Изменить дату начала", callback_data=ScheduleCB(
             action="season_start_input", season_id=season.id,
@@ -252,11 +257,12 @@ def season_card_keyboard(season: SeasonRecord) -> InlineKeyboardMarkup:
             text="🏁 Завершить сезон",
             callback_data=SeasonCB(action="finish", season_id=season.id),
         )
-    elif season.status == SEASON_STATUS_FINISHED:
+    if season.status in (SEASON_STATUS_DRAFT, SEASON_STATUS_FINISHED):
         builder.button(
             text="🗄 В архив",
             callback_data=SeasonCB(action="archive", season_id=season.id),
         )
+    builder.button(text="Удалить сезон", callback_data=SeasonCB(action="delete", season_id=season.id))
     builder.button(text="⬅️ К сезонам", callback_data=SeasonCB(action="list"))
     builder.adjust(1)
     return builder.as_markup()

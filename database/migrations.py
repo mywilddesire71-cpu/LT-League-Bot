@@ -896,6 +896,10 @@ MIGRATIONS: tuple[Migration, ...] = (
             min_matches INTEGER NOT NULL CHECK(min_matches BETWEEN 1 AND 100)
         );
     """),
+    Migration(version=15, name="phase_09_1_1_season_visibility", sql="""
+        ALTER TABLE seasons ADD COLUMN is_public INTEGER NOT NULL DEFAULT 1 CHECK(is_public IN (0,1));
+        ALTER TABLE seasons ADD COLUMN awaiting_switch INTEGER NOT NULL DEFAULT 0 CHECK(awaiting_switch IN (0,1));
+    """),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

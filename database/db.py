@@ -129,11 +129,10 @@ class Database:
             await connection.execute("BEGIN IMMEDIATE")
             try:
                 yield Transaction(connection)
+                await connection.commit()
             except BaseException:
                 await connection.rollback()
                 raise
-            else:
-                await connection.commit()
 
     async def backup_publication_data(self, staging: Path, media: Path, *, max_bytes: int) -> None:
         """Take a SQLite snapshot and copy only banner files referenced by it."""

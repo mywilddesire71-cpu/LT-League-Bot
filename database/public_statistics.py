@@ -17,7 +17,7 @@ RANKING = {
 _POSITION = {"GK", "CM", "ST", "OTHER"}
 _VISIBLE = """
     FROM seasons s LEFT JOIN production_seasons binding ON binding.season_id=s.id
-    WHERE s.status IN ('active','finished','archived')
+    WHERE s.is_public=1 AND s.status IN ('active','finished','archived')
       AND ((? IS NULL AND binding.channel_id IS NULL) OR binding.channel_id=?)
 """
 _APPEARANCES = """

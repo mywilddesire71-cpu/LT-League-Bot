@@ -34,6 +34,9 @@ async def league_view(app: AppContext, key: PublicCB, session: PublicSession, bu
         key = PublicCB(action=action)
     session.section = action
     season_row = await app.public.season(session.view_season)
+    if season_row is None and session.view_season:
+        session.view_season = 0
+        season_row = await app.public.season()
     if season_row is None:
         return "Публичных сезонов пока нет."
     season = await app.seasons.get(season_row["id"])

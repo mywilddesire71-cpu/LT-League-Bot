@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
+import sqlite3
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import aiosqlite
 
@@ -22,6 +28,7 @@ from database.schedule_integration import (
     sync_future_matches_for_club,
     sync_future_matches_for_participant,
 )
+from database.sqlite_snapshot import snapshot
 from services.league_models import (
     SEASON_STATUS_ACTIVE,
     SEASON_STATUS_ARCHIVED,
@@ -253,6 +260,7 @@ class SeasonRecord:
     settings: SeasonSettings
     participants_count: int = 0
     active_participants_count: int = 0
+    is_public: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -1590,6 +1598,7 @@ def _season_from_row(row: aiosqlite.Row) -> SeasonRecord:
         settings=settings,
         participants_count=int(row["participants_count"]),
         active_participants_count=int(row["active_participants_count"]),
+        is_public=bool(dict(row).get("is_public", True)),
     )
 
 
@@ -1620,6 +1629,19 @@ def _settings_changes(old: SeasonRecord, new_name: str, new_number: int, new_sta
         if old_value != new_value:
             changes[key] = {"old": old_value, "new": new_value}
     return changes
+
+
+@dataclass(frozen=True, slots=True)
+class SeasonDeletion:
+    id: int
+    name: str
+    status: str
+    matches: int
+    results: int
+    ratings: int
+    awards: int
+    jobs: int
+    awaiting_switch: int
 
 
 class SeasonRepository:
@@ -1829,7 +1851,7 @@ class SeasonRepository:
         self,
         season_id: int,
         *,
-        from_status: str,
+        from_status: str | tuple[str, ...],
         to_status: str,
         action: str,
         summary_verb: str,
@@ -1842,7 +1864,8 @@ class SeasonRepository:
             if row is None:
                 raise NotFoundError(f"Сезон #{season_id} не найден.")
             season = _season_from_row(row)
-            if season.status != from_status:
+            allowed = (from_status,) if isinstance(from_status, str) else from_status
+            if season.status not in allowed:
                 raise InvalidStateError(
                     f"Недопустимое действие для статуса «"
                     f"{SEASON_STATUS_LABELS.get(season.status, season.status)}»."
@@ -1863,9 +1886,18 @@ class SeasonRepository:
                         f"а по настройкам требуется {required}."
                     )
             await tx.execute(
-                "UPDATE seasons SET status = ?, updated_at = ? WHERE id = ?",
-                (to_status, now, season_id),
+                "UPDATE seasons SET status = ?, updated_at = ?, is_public = ? WHERE id = ?",
+                (to_status, now, int(season.is_public and not (
+                    to_status == SEASON_STATUS_ARCHIVED and season.status == SEASON_STATUS_DRAFT
+                )), season_id),
             )
+            if to_status == SEASON_STATUS_FINISHED:
+                await tx.execute(
+                    "UPDATE seasons SET awaiting_switch=NOT EXISTS(SELECT 1 FROM seasons WHERE status='active') WHERE id=?",
+                    (season_id,),
+                )
+            elif to_status == SEASON_STATUS_ACTIVE:
+                await tx.execute("UPDATE seasons SET awaiting_switch=0 WHERE awaiting_switch=1")
             await _audit_insert(
                 tx,
                 actor_id=actor_id,
@@ -1875,10 +1907,10 @@ class SeasonRepository:
                 season_id=season_id,
                 summary=(
                     f"Сезон №{season.number} «{season.name}»: "
-                    f"{SEASON_STATUS_LABELS.get(from_status, from_status)} → "
+                    f"{SEASON_STATUS_LABELS.get(season.status, season.status)} → "
                     f"{SEASON_STATUS_LABELS.get(to_status, to_status)} ({summary_verb})"
                 ),
-                details={"from": from_status, "to": to_status},
+                details={"from": season.status, "to": to_status},
             )
         record = await self.get(season_id)
         assert record is not None
@@ -1908,12 +1940,116 @@ class SeasonRepository:
     async def archive(self, season_id: int, *, actor_id: int) -> SeasonRecord:
         return await self._change_status(
             season_id,
-            from_status=SEASON_STATUS_FINISHED,
+            from_status=(SEASON_STATUS_DRAFT, SEASON_STATUS_FINISHED),
             to_status=SEASON_STATUS_ARCHIVED,
             action="season_archived",
             summary_verb="сезон перенесён в архив",
             actor_id=actor_id,
         )
+
+    async def rename(self, season_id: int, name: str, *, actor_id: int) -> None:
+        clean_name = " ".join(_require_text(name, title="Название сезона", max_length=80).split())
+        async with self._db.transaction() as tx:
+            row = await tx.fetchone("SELECT name FROM seasons WHERE id=?", (season_id,))
+            if row is None:
+                raise NotFoundError("Сезон больше недоступен.")
+            await tx.execute("UPDATE seasons SET name=?, updated_at=? WHERE id=?",
+                             (clean_name, utc_now().isoformat(), season_id))
+            await _audit_insert(
+                tx, actor_id=actor_id, action="season_renamed", entity_type="season", entity_id=season_id,
+                season_id=season_id, summary="Переименован сезон", details={"old": row["name"], "new": clean_name},
+            )
+
+    async def set_visibility(self, season_id: int, public: bool, *, actor_id: int) -> None:
+        async with self._db.transaction() as tx:
+            row = await tx.fetchone("SELECT is_public FROM seasons WHERE id=?", (season_id,))
+            if row is None:
+                raise NotFoundError("Сезон больше недоступен.")
+            if bool(row["is_public"]) == public:
+                return
+            await tx.execute("UPDATE seasons SET is_public=?, updated_at=? WHERE id=?",
+                             (int(public), utc_now().isoformat(), season_id))
+            await _audit_insert(
+                tx, actor_id=actor_id, action="season_visibility_changed", entity_type="season", entity_id=season_id,
+                season_id=season_id, summary="Изменена публичная видимость сезона", details={"is_public": public},
+            )
+
+    @staticmethod
+    async def _deletion_summary(db: Database | Transaction, season_id: int) -> SeasonDeletion:
+        row = await db.fetchone(
+            """SELECT s.id,s.name,s.status,s.awaiting_switch,
+                 (SELECT COUNT(*) FROM schedule_matches m WHERE m.season_id=s.id) AS matches,
+                 (SELECT COUNT(*) FROM match_results r WHERE r.season_id=s.id) AS results,
+                 (SELECT COUNT(*) FROM match_results r JOIN match_ratings mr ON mr.result_id=r.id,
+                    json_each(CASE WHEN json_valid(mr.snapshot_json) THEN mr.snapshot_json ELSE '{}' END,'$.players') WHERE r.season_id=s.id) AS ratings,
+                 (SELECT COUNT(*) FROM schedule_rounds q JOIN round_award_choices a ON a.round_id=q.id,
+                    json_each(CASE WHEN json_valid(a.choices_json) THEN a.choices_json ELSE '{}' END) WHERE q.season_id=s.id) AS awards,
+                 (SELECT COUNT(*) FROM automation_jobs j WHERE j.season_id=s.id
+                    AND j.state IN ('queued','retry','ready','sending')) AS jobs
+               FROM seasons s WHERE s.id=?""", (season_id,),
+        )
+        if row is None:
+            raise NotFoundError("Сезон больше недоступен.")
+        return SeasonDeletion(**dict(row))
+
+    async def deletion_summary(self, season_id: int) -> SeasonDeletion:
+        return await self._deletion_summary(self._db, season_id)
+
+    async def delete_with_backup(self, expected: SeasonDeletion, backup_dir: Path) -> Path:
+        async with self._db.transaction() as tx:
+            current = await self._deletion_summary(tx, expected.id)
+            if current.status == SEASON_STATUS_ACTIVE:
+                raise InvalidStateError("Активируйте другой сезон и завершите этот перед удалением.")
+            if current.awaiting_switch:
+                raise InvalidStateError("Прежде чем удалять этот сезон, активируйте другой.")
+            if current != expected:
+                raise InvalidStateError("Данные сезона изменились. Откройте подтверждение заново.")
+
+            season_id = current.id
+            filename = f"season-{season_id}-{utc_now():%Y%m%dT%H%M%SZ}-{uuid4().hex}.sqlite3"
+            backup = backup_dir / filename
+            pending = backup.with_suffix(".tmp")
+            try:
+                backup_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+                if os.name == "posix":
+                    backup_dir.chmod(0o700)
+                # The writer holds BEGIN IMMEDIATE. Use an independent reader to copy the committed state.
+                await asyncio.to_thread(snapshot, Path(self._db.path), pending)
+                pending.replace(backup)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                with suppress(OSError):
+                    pending.unlink(missing_ok=True)
+                raise LeagueDataError("Резервная копия SQLite не создана. Сезон сохранён.") from exc
+
+            await tx.execute(
+                """DELETE FROM publication_attempts WHERE id IN (
+                     SELECT p.publication_attempt_id FROM result_publication_status p
+                     JOIN match_results r ON r.id=p.result_id WHERE r.season_id=?
+                     UNION SELECT publication_attempt_id FROM standings_publications WHERE season_id=?
+                   ) OR EXISTS (
+                     SELECT 1 FROM automation_jobs j WHERE j.season_id=? AND j.channel_id=publication_attempts.channel_id
+                     AND j.message_id=publication_attempts.message_id
+                   ) OR EXISTS (
+                     SELECT 1 FROM publication_delivery d WHERE d.channel_id=publication_attempts.channel_id
+                     AND d.message_id=publication_attempts.message_id
+                     AND (d.delivery_key GLOB ? OR d.delivery_key GLOB ? OR d.delivery_key GLOB ?)
+                   )""",
+                (season_id, season_id, season_id, f"schedule:{season_id}:*",
+                 f"awards:{season_id}:*", f"standings:{season_id}:*"),
+            )
+            await tx.execute(
+                """DELETE FROM publication_delivery WHERE delivery_key GLOB ? OR delivery_key GLOB ?
+                   OR delivery_key GLOB ? OR EXISTS (
+                       SELECT 1 FROM match_results r WHERE r.season_id=? AND delivery_key GLOB 'result:'||r.id||':*'
+                   )""",
+                (f"schedule:{season_id}:*", f"awards:{season_id}:*", f"standings:{season_id}:*", season_id),
+            )
+            # RESTRICT relationships to participants need to be removed before the season cascade.
+            await tx.execute("DELETE FROM club_replacement_history WHERE season_id=?", (season_id,))
+            await tx.execute("DELETE FROM playoff_tie_outcomes WHERE season_id=?", (season_id,))
+            await tx.execute("DELETE FROM audit_log WHERE season_id=?", (season_id,))
+            await tx.execute("DELETE FROM seasons WHERE id=?", (season_id,))
+        return backup
 
     # --- Участники сезона ---------------------------------------------------
 

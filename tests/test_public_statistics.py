@@ -145,16 +145,20 @@ def test_public_rate_limit_and_expiry(monkeypatch):
 
 
 
-async def test_v14_backfills_confirmed_unicode_nicknames(tmp_path, monkeypatch, settings_factory):
+async def test_v14_backfills_confirmed_unicode_nicknames(tmp_path, monkeypatch):
     import database.migrations as migrations
     from database.db import Database
+    from tests.test_results_repositories import make_four_club_season
 
     full = migrations.MIGRATIONS
     monkeypatch.setattr(migrations, "MIGRATIONS", tuple(item for item in full if item.version < 14))
     db = Database(tmp_path / "legacy.db")
     await db.connect()
     try:
-        _, season_id, match_id = await setup_season_with_match(db, settings_factory)
+        season, _, _, schedule, _ = await make_four_club_season(db, activate=False)
+        await db.execute("UPDATE seasons SET status='active' WHERE id=?", (season.id,))
+        season_id = season.id
+        match_id = (await schedule.matches_for_round(season_id, 1))[0].id
         result = await db.execute(
             "INSERT INTO match_results(season_id,match_id,home_score,away_score,confirmed_by,"
             "confirmed_at,created_at,updated_at) VALUES (?,?,1,0,?,?,?,?)",

@@ -99,11 +99,15 @@ async def _profile(app: AppContext, key: PublicCB, builder: InlineKeyboardBuilde
 async def _rank(app: AppContext, key: PublicCB, session: PublicSession, builder: InlineKeyboardBuilder) -> str:
     filters = session.ranking
     if key.action == "rank":
+        season = await app.public.season(filters.season) if filters.season else None
+        if season is None:
+            filters.season = 0
+        if filters.club and not await app.public.club_visible(filters.club):
+            filters.club = 0
         rows = await app.public.ranking(filters, key.page * PAGE_SIZE)
         lines = [f"<b>Топ игроков · {RANKING[filters.metric]}</b>"]
         if filters.metric == "rating":
             lines.append(f"Минимум матчей · {await app.public.minimum()}")
-        season = await app.public.season(filters.season) if filters.season else None
         club = await app.clubs.get(filters.club) if filters.club else None
         labels = [season["name"] if season else "Все сезоны",
                   club.full_name if club else "Все клубы", _POSITION[filters.position], _STAGE[filters.stage]]
