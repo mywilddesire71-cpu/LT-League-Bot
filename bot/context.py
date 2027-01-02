@@ -23,6 +23,7 @@ from ocr.service import OcrService
 from publishers.bot_api import BotApiPublisher
 from publishers.telethon_mtproto import TelethonPublisher
 from services.channel_routing import ChannelRouting
+from services.player_cards import PlayerCards
 from services.publication_media import PublicationMedia
 from services.publishing import PublishingService
 from services.roblox_accounts import RobloxAccounts
@@ -50,6 +51,7 @@ class AppContext:
     routing: ChannelRouting
     public: PublicStatistics
     notifications: NotificationRepository
+    cards: PlayerCards
     roblox: RobloxAccounts
 
     @classmethod
@@ -97,5 +99,6 @@ class AppContext:
             routing=routing,
             public=public,
             notifications=NotificationRepository(public, settings.admin_ids, settings.test_channel_id),
+            cards=PlayerCards(settings.data_dir / "player_cards"),
             roblox=RobloxAccounts(),
         )

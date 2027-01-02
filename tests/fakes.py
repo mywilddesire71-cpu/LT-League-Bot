@@ -206,6 +206,11 @@ class FakeSession(BaseSession):
         name = type(method).__name__
         if name == "SendMessage":
             return self._handle_send_message(method)
+        if name == "SendDocument":
+            return Message(
+                message_id=self._new_message_id(), date=datetime.now(UTC),
+                chat=Chat(id=method.chat_id, type="private"), caption=method.caption,
+            )
         if name == "SendPhoto":
             return Message(
                 message_id=self._new_message_id(), date=datetime.now(UTC),

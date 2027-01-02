@@ -14,6 +14,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.context import AppContext
 from bot.handlers.admin import _answer, _dashboard, _edit_or_send, _require_admin
 from bot.notifications_ui import NOTIFICATION_ACTIONS, favorite_button, notification_view
+from bot.player_cards import deliver_card
 from bot.public_center import CENTER_ACTIONS, center_view
 from bot.public_navigation import PublicCB, PublicSession, PublicSessions, button, home_keyboard, page_nav
 from bot.public_views import SECTIONS, league_view
@@ -196,7 +197,7 @@ def build_public_router() -> Router:
         key = callback_data
         action = key.action
         returning = action == "center_back"
-        max_page = 2**63 - 1 if action == "club_year" else 10_000
+        max_page = 2**63 - 1 if action in {"club_year", "card_photo", "card_png"} else 10_000
         if not 0 <= key.page <= max_page or not 0 <= key.item < 2**63:
             await _answer(callback, "Страница недоступна.", show_alert=True)
             return
@@ -228,6 +229,11 @@ def build_public_router() -> Router:
             await _edit_or_send(callback, bot, text, markup)
             return
 
+        if action in {"card_photo", "card_png"}:
+            await _answer(callback)
+            if action == "card_png" or key.page:
+                await deliver_card(app, bot, actor, key)
+            return
         builder = InlineKeyboardBuilder()
         rich = None
         avatar = ""
@@ -273,6 +279,8 @@ def build_public_router() -> Router:
                                 text += note
                                 rich = rich + note if rich else None
                             button(builder, "Обновить Roblox-профиль", "rb_refresh")
+                    if profile_key.action == "profile" and builder.export() and (linked or text.startswith("<b>")):
+                        button(builder, "Карточка игрока", "card_seasons", canonical)
                     if action == "profile" and (linked or builder.export()):
                         await favorite_button(app.notifications, actor, "player", canonical, builder)
                     if not linked and profile_key.action == "profile":
@@ -284,6 +292,15 @@ def build_public_router() -> Router:
                             button(builder, "Связать с Roblox", "rb_register")
                     if action == "profile" and session.query:
                         button(builder, "‹ К поиску", "search_page")
+            elif action == "card_seasons":
+                linked = await app.public.account_for(key.item)
+                profile_id = linked["player_id"] if linked else key.item
+                seasons = await app.public.seasonal(profile_id, key.page * PAGE_SIZE)
+                text = "<b>Карточка игрока</b>\nВыберите сезон." if seasons else "Подтверждённых матчей пока нет."
+                for season in seasons[:PAGE_SIZE]:
+                    button(builder, season["name"][:64], "card_photo", profile_id, season["season_id"])
+                page_nav(builder, key, len(seasons))
+                button(builder, "‹ К профилю", "profile", profile_id)
             elif action == "search":
                 session.input_mode = "search"
                 text = "<b>Поиск игрока</b>\nВведите никнейм целиком или его часть."
