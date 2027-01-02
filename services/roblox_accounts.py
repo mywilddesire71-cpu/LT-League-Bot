@@ -13,6 +13,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
 
 _USERS = "https://users.roblox.com/v1"
 _HEADSHOT = "https://thumbnails.roblox.com/v1/users/avatar-headshot"
+_FULL_BODY = "https://thumbnails.roblox.com/v1/users/avatar"
+_MAX_AVATAR_BYTES = 2 * 1024 * 1024
 _USERNAME = re.compile(r"[A-Za-z0-9_]{1,20}\Z")
 
 
@@ -50,6 +52,7 @@ class RobloxAccounts:
     def __init__(self) -> None:
         self._http: ClientSession | None = None
         self._cache: OrderedDict[tuple[str, str | int], tuple[float, RobloxAccount | None]] = OrderedDict()
+        self._full_body: OrderedDict[int, tuple[float, bytes | None]] = OrderedDict()
         self._lock = asyncio.Lock()
         self._next_request = 0.0
         self._blocked_until = 0.0
@@ -142,6 +145,53 @@ class RobloxAccounts:
                 return result
         except TimeoutError as exc:
             raise RobloxUnavailable("Roblox не ответил вовремя. Попробуйте позже.") from exc
+
+    async def _fetch_avatar_png(self, url: str) -> bytes | None:
+        if not avatar_url(url) or self._http is None:
+            return None
+        async with self._http.get(url, allow_redirects=False) as response:
+            if response.status != 200 or response.content_type != "image/png":
+                return None
+            if response.content_length and response.content_length > _MAX_AVATAR_BYTES:
+                return None
+            data = bytearray()
+            async for chunk in response.content.iter_chunked(64 * 1024):
+                data.extend(chunk)
+                if len(data) > _MAX_AVATAR_BYTES:
+                    return None
+            return bytes(data) if data.startswith(b"\x89PNG\r\n\x1a\n") else None
+
+    async def full_body_png(self, user_id: int) -> bytes | None:
+        """Return a bounded PNG or the last cached avatar during an upstream outage."""
+        if type(user_id) is not int or not 0 < user_id < 2**63:
+            return None
+        try:
+            async with asyncio.timeout(12), self._lock:
+                cached = self._full_body.get(user_id)
+                if cached and cached[0] > monotonic():
+                    self._full_body.move_to_end(user_id)
+                    return cached[1]
+                try:
+                    document = await self._json("GET", _FULL_BODY, params={
+                        "userIds": user_id, "size": "420x420", "format": "Png", "isCircular": "false",
+                    })
+                    entries = (document or {}).get("data")
+                    url = next((avatar_url(entry.get("imageUrl")) for entry in entries if isinstance(entry, dict)
+                                and entry.get("targetId") == user_id and entry.get("state") == "Completed"), ""
+                               ) if isinstance(entries, list) else ""
+                    png = await self._fetch_avatar_png(url) if url else None
+                except (RobloxUnavailable, ClientError, TimeoutError):
+                    png = None
+                if png is None and cached:
+                    png = cached[1]
+                self._full_body[user_id] = (monotonic() + (300 if png else 30), png)
+                self._full_body.move_to_end(user_id)
+                while len(self._full_body) > 16:
+                    self._full_body.popitem(last=False)
+                return png
+        except TimeoutError:
+            cached = self._full_body.get(user_id)
+            return cached[1] if cached else None
 
     async def by_username(self, username: str) -> RobloxAccount | None:
         if not _USERNAME.fullmatch(username):

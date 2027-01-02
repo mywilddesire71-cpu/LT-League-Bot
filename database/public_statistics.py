@@ -38,7 +38,8 @@ _APPEARANCES = """
            r.season_id, r.id AS result_id, r.match_id, r.home_score, r.away_score, m.stage,
            m.match_date, m.kickoff_at, m.home_label, m.away_label,
            json_extract(mr.snapshot_json, '$.players.' || json_quote(p.player_key) || '.value') AS rating,
-           CASE WHEN json_extract(mr.snapshot_json, '$.mvp') = p.player_key THEN 1 ELSE 0 END AS mvp
+           CASE WHEN json_extract(mr.snapshot_json, '$.mvp') = p.player_key THEN 1 ELSE 0 END AS mvp,
+           p.player_key, p.team_side, p.nickname_key
     FROM match_results r JOIN visible v ON v.id=r.season_id
     JOIN schedule_matches m ON m.id=r.match_id
     JOIN match_player_stats p ON p.result_id=r.id
@@ -121,7 +122,7 @@ class PublicStatistics(PublicRobloxMixin, PublicCenterMixin):
                     {_APPEARANCES} AND (instr(p.nickname_key, ?) > 0 OR instr(lower(i.username), ?) > 0)
                     UNION ALL
                     SELECT l.player_id, a.username, '', '', 0, 0, 0, NULL, '',
-                           NULL, NULL, NULL, NULL, NULL, '', '', '', '', '', NULL, 0
+                           NULL, NULL, NULL, NULL, NULL, '', '', '', '', '', NULL, 0, '', '', ''
                     FROM public_profile_links l JOIN public_roblox_accounts a
                       ON a.scope=l.scope AND a.roblox_id=l.roblox_id
                     WHERE l.scope=? AND instr(a.username_key,?)>0
@@ -155,9 +156,63 @@ class PublicStatistics(PublicRobloxMixin, PublicCenterMixin):
     async def seasonal(self, player_id: int, offset: int = 0):
         return await self.db.fetchall(
             f"""{_WITH_APPEARANCES}, player AS ({_APPEARANCES} AND COALESCE(i.anchor,u.id)=?)
-                SELECT s.name, {_TOTALS} FROM player JOIN seasons s ON s.id=player.season_id
+                SELECT s.id AS season_id, s.name, {_TOTALS} FROM player JOIN seasons s ON s.id=player.season_id
                 GROUP BY s.id ORDER BY s.number DESC LIMIT ? OFFSET ?""",
             (*self.appearance_params, player_id, PAGE_SIZE + 1, offset),
+        )
+
+    async def _card_awards_scope(self) -> str:
+        if self.production:
+            return str(self.production)
+        legacy = await self.db.fetchone("SELECT channel_id FROM legacy_test_destination WHERE id=1")
+        test_channel = self.scope.removeprefix("test:").casefold()
+        return f"test:{test_channel}" if legacy and legacy["channel_id"] != test_channel else ""
+
+    async def card_statistics(self, player_id: int, season_id: int):
+        """Read confirmed season totals and the club represented in those matches."""
+        return await self.db.fetchone(
+            f"""{_WITH_APPEARANCES}, player AS (
+                    {_APPEARANCES} AND r.season_id=? AND COALESCE(i.anchor,u.id)=?
+                ), latest AS (
+                    SELECT nickname, position, position_group FROM player
+                    ORDER BY kickoff_at DESC,result_id DESC LIMIT 1
+                ), totals AS (
+                    SELECT {_TOTALS}, CASE WHEN COUNT(DISTINCT club_id)=1 AND COUNT(club_id)=COUNT(*)
+                        THEN MIN(club_id) END AS season_club_id
+                    FROM player
+                ), keeper_matches AS (
+                    SELECT CASE p.team_side WHEN 'home' THEN p.away_score ELSE p.home_score END AS conceded,
+                           (SELECT COUNT(DISTINCT value) FROM json_each(
+                                mr.snapshot_json,'$.participation.' || json_quote(p.player_key))
+                                WHERE value IN (1,2))=2 AS full_match,
+                           (
+                               SELECT COALESCE(MIN(lt_position_group(l.position)='GK')
+                                               AND MIN(l.half_from)=1 AND MAX(l.half_to)=2,0)
+                               FROM match_lineups l WHERE l.result_id=p.result_id AND l.player_key=p.player_key
+                           ) AS entire_match_in_goal
+                    FROM player p LEFT JOIN match_ratings mr ON mr.result_id=p.result_id
+                      AND json_valid(mr.snapshot_json)
+                    WHERE p.position_group='GK'
+                ), keeper_totals AS (
+                    SELECT CASE WHEN COUNT(*)>0 AND MIN(full_match AND entire_match_in_goal)=1
+                                THEN SUM(conceded=0) END AS clean_sheets FROM keeper_matches
+                ), final_awards AS (
+                    SELECT e.ref, e.extras FROM notification_events e
+                    WHERE e.kind='awards' AND e.season_id=? AND e.stamp=?
+                ), player_awards AS (
+                    SELECT CASE WHEN EXISTS (SELECT 1 FROM final_awards)
+                        THEN COUNT(DISTINCT a.ref) END AS recorded_round_awards
+                    FROM final_awards a JOIN json_each(a.extras,'$.award') winner
+                    JOIN player p ON p.result_id=json_extract(winner.value,'$[0]')
+                       AND p.player_key=json_extract(winner.value,'$[1]')
+                       AND p.nickname_key=json_extract(winner.value,'$[2]')
+                )
+                SELECT s.name AS season_name, latest.*, totals.*, keeper_totals.clean_sheets,
+                       player_awards.recorded_round_awards, c.full_name AS season_club,
+                       c.premium_emoji_id, c.country_code
+                FROM latest CROSS JOIN totals CROSS JOIN keeper_totals CROSS JOIN player_awards JOIN seasons s ON s.id=?
+                LEFT JOIN clubs c ON c.id=totals.season_club_id""",
+            (*self.appearance_params, season_id, player_id, season_id, await self._card_awards_scope(), season_id),
         )
 
     async def minimum(self) -> int:
