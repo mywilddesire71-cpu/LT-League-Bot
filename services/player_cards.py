@@ -13,7 +13,7 @@ from time import monotonic
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
-from services.player_card_avatar import fit_avatar
+from services.player_card_avatar import avatar_silhouette, fit_avatar, light_avatar_background
 
 SIZE = (1328, 1660)
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "player_cards"
@@ -34,6 +34,8 @@ SLOTS = {
     "awards": (972, 1275, 272, 177), "awards_label": (983, 1414, 261, 62),
 }
 _MAX_BYTES = 8 * 1024 * 1024
+_AVATAR_BOUNDS = (645, 146, 1328, 988)
+_STAT_NUMBERS = ("matches", "primary", "secondary", "points", "mvp", "awards")
 
 
 class CardUnavailable(ValueError):
@@ -59,7 +61,7 @@ def _figma_styles() -> dict[str, TextStyle]:
         "club": style("SF-Pro-Display-Regular.otf", 64, "#A3A3A3"),
         "position": style(bold, 75),
         "rating": style("Benzin Semibold.ttf", 190),
-        **{key: style(bold, 120, baseline=131) for key in ("matches", "primary", "secondary", "points", "mvp", "awards")},
+        **{key: style(bold, 120, baseline=131) for key in _STAT_NUMBERS},
         **{key: style("Inter-Regular.ttf", 42, "#A3A3A3") for key in SLOTS if key.endswith("_label")},
     }
 
@@ -77,7 +79,9 @@ def card_text(row) -> dict[str, str]:
         "primary": display(row["saves"] if keeper else row["goals"]), "primary_label": "Сейвы" if keeper else "Голы",
         "secondary": display(row["clean_sheets"] if keeper else row["assists"]),
         "secondary_label": "Сухие матчи" if keeper else "Ассисты",
-        "points": display(row["points"]), "points_label": "Гол+пас", "mvp": display(row["mvp"]), "mvp_label": "MVP",
+        "points": display(row["goals_conceded"] if keeper else row["points"]),
+        "points_label": "Пропущенные голы" if keeper else "Гол+пас",
+        "mvp": display(row["mvp"]), "mvp_label": "MVP",
         "awards": display(row["recorded_round_awards"]), "awards_label": "Игрок тура",
     }
 
@@ -90,23 +94,42 @@ def _read(path: Path, limit: int = _MAX_BYTES) -> bytes:
     return data
 
 
-def _text(draw, value: str, rect, style: TextStyle, font_bytes: bytes) -> None:
-    x, y, width, height = rect
-    size = style.size
-    while size > 1:
-        font = ImageFont.truetype(BytesIO(font_bytes), size)
-        tracking = style.tracking * size / style.size
-        left, top, right, bottom = draw.textbbox((0, 0), value, font, anchor="ls")
-        advance = max(right, font.getlength(value)) - min(0, left) + max(0, tracking) * max(0, len(value) - 1)
-        if advance <= width and bottom - top <= height:
-            break
-        size -= 1
-    else:
+def _font(data: bytes, size: int):
+    return ImageFont.truetype(BytesIO(data), size)
+
+
+def _fits(value: str, rect, style: TextStyle, font, size: int) -> bool:
+    _, _, width, height = rect
+    left, top, right, bottom = font.getbbox(value, anchor="ls")
+    tracking = max(0, style.tracking * size / style.size)
+    advance = max(right, font.getlength(value)) - min(0, left) + tracking * max(0, len(value) - 1)
+    return advance <= width and bottom - top <= height
+
+
+def _fit_size(value, rect, style, font_bytes, *, low=2, high=None) -> int:
+    high = style.size if high is None else high
+    best = 0
+    while low <= high:
+        size = (low + high) // 2
+        if _fits(value, rect, style, _font(font_bytes, size), size):
+            best, low = size, size + 1
+        else:
+            high = size - 1
+    return best
+
+
+def _text(draw, value: str, rect, style: TextStyle, font_bytes: bytes, *, size=None) -> None:
+    x, y, _, height = rect
+    if size is None:
+        size = _fit_size(value, rect, style, font_bytes)
+    if not size:
         return
+    font = _font(font_bytes, size)
+    tracking = style.tracking * size / style.size
+    left, top, _, bottom = font.getbbox(value, anchor="ls")
     ascent, descent = font.getmetrics()
     line = style.line_height * size / style.size
-    baseline = (style.baseline * size / style.size if style.baseline is not None
-                else (line - ascent - descent) / 2 + ascent)
+    baseline = style.baseline if style.baseline is not None else (line - ascent - descent) / 2 + ascent
     baseline = max(-top, min(height - bottom, baseline))
     x -= min(0, left)
     fill = ImageColor.getcolor(style.color, "RGBA")
@@ -118,10 +141,88 @@ def _text(draw, value: str, rect, style: TextStyle, font_bytes: bytes) -> None:
                       character, fill=fill, font=font, anchor="ls")
 
 
+def _left_of_avatar(rect, alpha, xy, *, limit):
+    x, y, _, height = rect
+    ax, ay = xy
+    top, bottom = max(0, y - ay), min(alpha.height, y + height - ay)
+    if top < bottom:
+        with alpha.crop((0, top, alpha.width, bottom)) as stripe:
+            box = stripe.getbbox()
+        if box:
+            limit = min(limit, ax + box[0] - 22)
+    return x, y, limit - x, height
+
+
+def _ellipsize(value, rect, style, font, size):
+    low, high, best = 0, len(value), "…"
+    while low <= high:
+        count = (low + high) // 2
+        shortened = value[:count].rstrip() + "…"
+        if _fits(shortened, rect, style, font, size):
+            best, low = shortened, count + 1
+        else:
+            high = count - 1
+    return best
+
+
+def _two_lines(draw, value, rect, style, font_bytes, *, size):
+    x, y, width, height = rect
+    font = _font(font_bytes, size)
+    part_height = height // 2
+    first = x, y, width, part_height
+    second = x, y + part_height, width, height - part_height
+    breaks = [index + 1 for index, char in enumerate(value[:-1]) if char.isspace() or char in "_-"]
+    cuts = [(value[:index].rstrip(), value[index:].lstrip()) for index in breaks or range(1, len(value))]
+    pairs = ((a, b) for a, b in cuts if _fits(a, first, style, font, size)
+             and _fits(b, second, style, font, size))
+    pair = min(pairs, key=lambda pair: max(map(font.getlength, pair)), default=None)
+    if pair is None:
+        fitting = [(a, b) for a, b in cuts if _fits(a, first, style, font, size)]
+        if not fitting:
+            _text(draw, _ellipsize(value, first, style, font, size), first, style, font_bytes, size=size)
+            return
+        a, b = fitting[-1]
+        pair = a, _ellipsize(b, second, style, font, size)
+    _text(draw, pair[0], first, style, font_bytes, size=size)
+    _text(draw, pair[1], second, style, font_bytes, size=size)
+
+
+def _identity_text(draw, values, styles, fonts, alpha, xy):
+    nickname, club = (values[key] for key in ("nickname", "club"))
+    nick_style, club_style = (styles[key] for key in ("nickname", "club"))
+    nick_font, club_font = (fonts[style.font] for style in (nick_style, club_style))
+    nick_rect = _left_of_avatar(SLOTS["nickname"], alpha, xy, limit=975)
+    minimum = min(74, nick_style.size)
+    size = _fit_size(nickname, nick_rect, nick_style, nick_font, low=minimum)
+    if size:
+        _text(draw, nickname, nick_rect, nick_style, nick_font, size=size)
+    else:
+        _two_lines(draw, nickname, nick_rect, nick_style, nick_font, size=minimum)
+
+    club_rect = _left_of_avatar(SLOTS["club"], alpha, xy, limit=855)
+    if _fits(club, club_rect, club_style, _font(club_font, club_style.size), club_style.size):
+        _text(draw, club, club_rect, club_style, club_font, size=club_style.size)
+    else:
+        x, y, width, _ = club_rect
+        _two_lines(draw, club, (x, y, width, SLOTS["position"][1] - y), club_style, club_font,
+                   size=min(36, club_style.size))
+
+
+def _avatar_layer(avatar):
+    left, top, right, bottom = _AVATAR_BOUNDS
+    character = fit_avatar(avatar, (right - left, bottom - top))
+    if character is None:
+        silhouette = avatar_silhouette()
+        return silhouette, (1066 - silhouette.width // 2, 235), False
+    x = max(left, min(1066 - character.width // 2, right - character.width))
+    return character, (x, top + (bottom - top - character.height) // 2), True
+
+
 class PlayerCards:
-    def __init__(self, resources: Path, *, base: Path = BASE) -> None:
+    def __init__(self, resources: Path, *, base: Path = BASE, light_dark_avatars: bool = True) -> None:
         self.resources = resources
         self.base = base
+        self.light_dark_avatars = light_dark_avatars
         self._active = 0
         self._worker = asyncio.Semaphore(1)
         self._cache: OrderedDict[bytes, bytes] = OrderedDict()
@@ -201,7 +302,7 @@ class PlayerCards:
             club_path = self.resources / "clubs" / f"{club_id}.png"
             emblem = _read(club_path) if club_id and club_path.is_file() else fetched_emblem or b""
             digest = sha256()
-            for data in (base, static, repr((SLOTS, styles)).encode(), *fonts.values(),
+            for data in (base, static, repr((SLOTS, styles, self.light_dark_avatars)).encode(), *fonts.values(),
                          emblem, avatar or b"", json.dumps(values, sort_keys=True).encode()):
                 digest.update(len(data).to_bytes(8, "big"))
                 digest.update(data)
@@ -209,7 +310,8 @@ class PlayerCards:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
-            result = self._compose(base, static, values, styles, fonts, avatar, emblem)
+            result = self._compose(base, static, values, styles, fonts, avatar, emblem,
+                                   light_dark_avatars=self.light_dark_avatars)
         except (OSError, ValueError, TypeError, KeyError, Image.DecompressionBombError) as exc:
             raise CardUnavailable("Шаблон карточки или его ресурсы недоступны.") from exc
         if len(result) <= 2 * 1024 * 1024:
@@ -219,7 +321,7 @@ class PlayerCards:
         return result
 
     @staticmethod
-    def _compose(base, artwork, values, styles, fonts, avatar, emblem) -> bytes:
+    def _compose(base, artwork, values, styles, fonts, avatar, emblem, *, light_dark_avatars=True) -> bytes:
         with Image.open(BytesIO(base), formats=("PNG",)) as original, Image.open(
             BytesIO(artwork), formats=("PNG",),
         ) as static:
@@ -229,11 +331,12 @@ class PlayerCards:
                 if emblem or values["club"].strip().casefold() not in {"napoli", "наполи"}:
                     with original.crop(BADGE) as patch:
                         card.paste(patch, BADGE[:2])
-                character = fit_avatar(avatar, (683, 842))
-                if character is not None:
-                    with character:
-                        left = max(645, min(1066 - character.width // 2, SIZE[0] - character.width))
-                        card.alpha_composite(character, (left, 146 + (842 - character.height) // 2))
+                character, xy, has_avatar = _avatar_layer(avatar)
+                with character, character.getchannel("A") as alpha:
+                    if has_avatar and light_dark_avatars:
+                        light_avatar_background(card, character, xy, _AVATAR_BOUNDS)
+                    card.alpha_composite(character, xy)
+                    _identity_text(ImageDraw.Draw(card), values, styles, fonts, alpha, xy)
                 if emblem:
                     with Image.open(BytesIO(emblem), formats=("PNG", "WEBP", "JPEG")) as image:
                         if max(image.size) > 1024:
@@ -241,9 +344,16 @@ class PlayerCards:
                         with image.convert("RGBA") as rgba, ImageOps.contain(rgba, (207, 207)) as badge:
                             card.alpha_composite(badge, (77 + (207 - badge.width) // 2, 465 + (207 - badge.height) // 2))
                 draw = ImageDraw.Draw(card)
+                number_size = min(
+                    _fit_size(values[name], SLOTS[name], styles[name], fonts[styles[name].font])
+                    for name in _STAT_NUMBERS
+                )
                 for name, rect in SLOTS.items():
+                    if name in {"nickname", "club"}:
+                        continue
                     style = styles[name]
-                    _text(draw, values[name], rect, style, fonts[style.font])
+                    _text(draw, values[name], rect, style, fonts[style.font],
+                          size=number_size if name in _STAT_NUMBERS else None)
                 with BytesIO() as output:
                     card.save(output, "PNG")
                     return output.getvalue()

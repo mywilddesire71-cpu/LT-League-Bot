@@ -192,10 +192,16 @@ class PublicStatistics(PublicRobloxMixin, PublicCenterMixin):
                            ) AS entire_match_in_goal
                     FROM player p LEFT JOIN match_ratings mr ON mr.result_id=p.result_id
                       AND json_valid(mr.snapshot_json)
-                    WHERE p.position_group='GK'
+                    WHERE p.position_group='GK' OR EXISTS (
+                        SELECT 1 FROM match_lineups l WHERE l.result_id=p.result_id AND l.player_key=p.player_key
+                          AND lt_position_group(l.position)='GK'
+                    )
                 ), keeper_totals AS (
                     SELECT CASE WHEN COUNT(*)>0 AND MIN(full_match AND entire_match_in_goal)=1
-                                THEN SUM(conceded=0) END AS clean_sheets FROM keeper_matches
+                                THEN SUM(conceded=0) END AS clean_sheets,
+                           CASE WHEN COUNT(*)>0 AND MIN(full_match AND entire_match_in_goal)=1
+                                THEN SUM(conceded) END AS goals_conceded
+                    FROM keeper_matches
                 ), final_awards AS (
                     SELECT e.ref, e.extras FROM notification_events e
                     WHERE e.kind='awards' AND e.season_id=? AND e.stamp=?
@@ -207,7 +213,7 @@ class PublicStatistics(PublicRobloxMixin, PublicCenterMixin):
                        AND p.player_key=json_extract(winner.value,'$[1]')
                        AND p.nickname_key=json_extract(winner.value,'$[2]')
                 )
-                SELECT s.name AS season_name, latest.*, totals.*, keeper_totals.clean_sheets,
+                SELECT s.name AS season_name, latest.*, totals.*, keeper_totals.clean_sheets, keeper_totals.goals_conceded,
                        player_awards.recorded_round_awards, c.full_name AS season_club,
                        c.premium_emoji_id, c.country_code
                 FROM latest CROSS JOIN totals CROSS JOIN keeper_totals CROSS JOIN player_awards JOIN seasons s ON s.id=?
