@@ -82,7 +82,7 @@ async def test_upgrade_v5_copies_legacy_roles_and_sets_catalog_stadium_country(
     monkeypatch.setattr(migrations, "MIGRATIONS", all_migrations)
     await db.connect()
     try:
-        assert await db.schema_version() == 16
+        assert await db.schema_version() == 17
         repo = EmojiRepository(db)
         assert (await repo.publication_emojis())[("league", "")].id == legacy.id
         stadiums = await StadiumRepository(db).list_all()

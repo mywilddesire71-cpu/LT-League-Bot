@@ -115,7 +115,7 @@ async def test_existing_phase_01_database_is_migrated_and_data_preserved(tmp_pat
     db = Database(path)
     await db.connect()
     try:
-        assert await db.schema_version() == LATEST_VERSION == 16
+        assert await db.schema_version() == LATEST_VERSION == 17
 
         tables = {
             row["name"]
@@ -152,6 +152,7 @@ async def test_existing_phase_01_database_is_migrated_and_data_preserved(tmp_pat
             (14, "phase_09_public_statistics"),
             (15, "phase_09_1_1_season_visibility"),
             (16, "phase_09_1_2_roblox_accounts"),
+        (17, "phase_09_3_personal_notifications"),
         ]
         clubs_count = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         stadiums_count = await db.fetchone("SELECT COUNT(*) AS total FROM stadiums")
@@ -228,7 +229,7 @@ async def test_catalog_v4_imports_27_clubs_and_26_stadiums(tmp_path: Path) -> No
     db = Database(tmp_path / "catalog.db")
     await db.connect()
     try:
-        assert await db.schema_version() == LATEST_VERSION == 16
+        assert await db.schema_version() == LATEST_VERSION == 17
         clubs_count = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         stadiums_count = await db.fetchone("SELECT COUNT(*) AS total FROM stadiums")
         assert clubs_count is not None and clubs_count["total"] == 27
@@ -316,6 +317,7 @@ async def test_catalog_v4_imports_27_clubs_and_26_stadiums(tmp_path: Path) -> No
             (14, "phase_09_public_statistics"),
             (15, "phase_09_1_1_season_visibility"),
             (16, "phase_09_1_2_roblox_accounts"),
+        (17, "phase_09_3_personal_notifications"),
         ]
     finally:
         await db.close()
@@ -373,7 +375,7 @@ async def test_v4_preserves_user_clubs_and_stadiums_and_skips_duplicates(
     db = Database(path)
     await db.connect()
     try:
-        assert await db.schema_version() == 16
+        assert await db.schema_version() == 17
         clubs_total = await db.fetchone("SELECT COUNT(*) AS total FROM clubs")
         # 26 новых клубов каталога (Арсенал пропущен) + 2 пользовательских.
         assert clubs_total is not None and clubs_total["total"] == 28
@@ -435,7 +437,7 @@ async def test_catalog_clubs_are_not_restored_after_deletion_and_reopen(
     db2 = Database(path)
     await db2.connect()
     try:
-        assert await db2.schema_version() == 16
+        assert await db2.schema_version() == 17
         total = await db2.fetchone("SELECT COUNT(*) AS total FROM clubs")
         assert total is not None and total["total"] == 27
         arsenal = await db2.fetchone("SELECT id FROM clubs WHERE full_name = 'Арсенал'")
@@ -488,7 +490,7 @@ async def test_v16_preserves_legacy_links_and_cancels_pending_codes(
     path = tmp_path / "legacy-links.db"
     async with aiosqlite.connect(path) as connection:
         with monkeypatch.context() as legacy:
-            legacy.setattr(migrations_module, "MIGRATIONS", migrations_module.MIGRATIONS[:-1])
+            legacy.setattr(migrations_module, "MIGRATIONS", tuple(m for m in migrations_module.MIGRATIONS if m.version < 16))
             await apply_migrations(connection)
         await connection.execute("INSERT INTO public_players VALUES (1, 'fixture')")
         await connection.execute("INSERT INTO public_profile_links VALUES ('test', 1, 123)")
@@ -499,7 +501,7 @@ async def test_v16_preserves_legacy_links_and_cancels_pending_codes(
         """)
         await connection.commit()
 
-        assert await apply_migrations(connection) == [16]
+        assert await apply_migrations(connection) == [16, 17]
         async with connection.execute("SELECT player_id, telegram_id, roblox_id FROM public_profile_links") as cursor:
             assert await cursor.fetchall() == [(1, 123, None)]
         async with connection.execute("SELECT state FROM public_link_requests ORDER BY id") as cursor:

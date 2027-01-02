@@ -13,6 +13,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.context import AppContext
 from bot.handlers.admin import _answer, _dashboard, _edit_or_send, _require_admin
+from bot.notifications_ui import NOTIFICATION_ACTIONS, favorite_button, notification_view
 from bot.public_center import CENTER_ACTIONS, center_view
 from bot.public_navigation import PublicCB, PublicSession, PublicSessions, button, home_keyboard, page_nav
 from bot.public_views import SECTIONS, league_view
@@ -272,6 +273,8 @@ def build_public_router() -> Router:
                                 text += note
                                 rich = rich + note if rich else None
                             button(builder, "Обновить Roblox-профиль", "rb_refresh")
+                    if action == "profile" and (linked or builder.export()):
+                        await favorite_button(app.notifications, actor, "player", canonical, builder)
                     if not linked and profile_key.action == "profile":
                         request = await app.public.own_request(actor) if own else None
                         if request:
@@ -303,10 +306,14 @@ def build_public_router() -> Router:
                 if action in _ADMIN_ACTIONS:
                     _require_admin(actor, app)
                 text, avatar = await registration_screen(app, bot, callback.from_user, key, session, builder)
+            elif action in NOTIFICATION_ACTIONS:
+                text = await notification_view(app, key, actor, builder)
             elif action in CENTER_ACTIONS:
                 text, rich = await center_view(app, key, session, builder)
                 if action == "club_year":
                     key = PublicCB(action="club", item=key.item)
+                if key.action == "club":
+                    await favorite_button(app.notifications, actor, "club", key.item, builder)
             elif action in SECTIONS or action in {"view_seasons", "view_select", "award"}:
                 text = await league_view(app, key, session, builder)
             elif action in {"rank", "metrics", "positions", "stages", "rank_seasons", "rank_clubs", "filters",

@@ -14,6 +14,7 @@ from database.league_repositories import (
     SeasonRepository,
     StadiumRepository,
 )
+from database.notifications import NotificationRepository
 from database.public_statistics import PublicStatistics
 from database.repositories import PublicationRepository, TemplateRepository
 from database.results_repositories import ResultsRepository
@@ -48,6 +49,7 @@ class AppContext:
     media: PublicationMedia
     routing: ChannelRouting
     public: PublicStatistics
+    notifications: NotificationRepository
     roblox: RobloxAccounts
 
     @classmethod
@@ -73,6 +75,7 @@ class AppContext:
             routing=routing,
         )
         schedule = ScheduleRepository(db)
+        public = PublicStatistics(db, settings.production_channel_id, settings.test_channel_id)
         return cls(
             settings=settings,
             db=db,
@@ -92,6 +95,7 @@ class AppContext:
             automation=AutomationRepository(db),
             media=PublicationMedia(db, settings.data_dir / "media"),
             routing=routing,
-            public=PublicStatistics(db, settings.production_channel_id, settings.test_channel_id),
+            public=public,
+            notifications=NotificationRepository(public, settings.admin_ids, settings.test_channel_id),
             roblox=RobloxAccounts(),
         )

@@ -932,6 +932,110 @@ MIGRATIONS: tuple[Migration, ...] = (
         );
         CREATE INDEX ix_roblox_alias_account ON public_roblox_aliases(scope,roblox_id);
     """),
+    Migration(version=17, name="phase_09_3_personal_notifications", sql="""
+        CREATE TABLE notification_award_snapshots (
+            transport TEXT NOT NULL, channel TEXT NOT NULL, delivery TEXT NOT NULL,
+            season_id INTEGER NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+            round_id INTEGER NOT NULL REFERENCES schedule_rounds(id) ON DELETE CASCADE,
+            scope TEXT NOT NULL, extras TEXT NOT NULL,
+            PRIMARY KEY(transport,channel,delivery)
+        );
+        CREATE TABLE notification_preferences (
+            scope TEXT NOT NULL, telegram_id INTEGER NOT NULL, kind TEXT NOT NULL, enabled_at TEXT NOT NULL,
+            PRIMARY KEY(scope,telegram_id,kind)
+        );
+        CREATE TABLE notification_favorites (
+            scope TEXT NOT NULL, telegram_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('club','player')),
+            target INTEGER NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY(scope,telegram_id,kind,target)
+        );
+        CREATE INDEX ix_notification_favorite_target ON notification_favorites(scope,kind,target,telegram_id);
+        CREATE TABLE notification_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            season_id INTEGER NOT NULL REFERENCES seasons(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL CHECK(kind IN ('result','move','checkin','reminder','awards')),
+            ref INTEGER NOT NULL, match_id INTEGER REFERENCES schedule_matches(id) ON DELETE CASCADE,
+            stamp TEXT NOT NULL, happened TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            extras TEXT NOT NULL DEFAULT '{}', UNIQUE(kind,ref,stamp)
+        );
+        CREATE INDEX ix_notification_event_season ON notification_events(season_id,id);
+        CREATE TABLE notification_progress (
+            scope TEXT PRIMARY KEY, event_id INTEGER NOT NULL DEFAULT 0,
+            recipient INTEGER NOT NULL DEFAULT 0, resume_at TEXT
+        );
+        CREATE TABLE notification_queue (
+            id INTEGER PRIMARY KEY,
+            scope TEXT NOT NULL, telegram_id INTEGER NOT NULL, dedupe TEXT NOT NULL,
+            event_id INTEGER NOT NULL REFERENCES notification_events(id) ON DELETE CASCADE,
+            state TEXT NOT NULL DEFAULT 'queued'
+                CHECK(state IN ('queued','sending','sent','cancelled','failed','uncertain')),
+            due_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(scope,telegram_id,dedupe)
+        );
+        CREATE INDEX ix_notification_queue_due ON notification_queue(scope,state,due_at,id);
+        CREATE INDEX ix_notification_queue_event ON notification_queue(event_id);
+
+        CREATE TRIGGER notify_new_result AFTER INSERT ON match_results
+        WHEN NEW.kind <> 'cancelled'
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,match_id,stamp)
+            VALUES(NEW.season_id,'result',NEW.match_id,NEW.match_id,NEW.updated_at);
+        END;
+        CREATE TRIGGER notify_updated_result AFTER UPDATE ON match_results
+        WHEN NEW.kind <> 'cancelled' AND OLD.updated_at <> NEW.updated_at
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,match_id,stamp)
+            VALUES(NEW.season_id,'result',NEW.match_id,NEW.match_id,NEW.updated_at);
+        END;
+        CREATE TRIGGER notify_moved_match AFTER UPDATE OF kickoff_at ON schedule_matches
+        WHEN julianday(OLD.kickoff_at) <> julianday(NEW.kickoff_at)
+            AND NEW.status IN ('scheduled','postponed')
+        BEGIN
+            INSERT INTO notification_events(season_id,kind,ref,match_id,stamp,extras)
+            VALUES(NEW.season_id,'move',NEW.id,NEW.id,
+                   NEW.kickoff_at || ':' || lower(hex(randomblob(8))),json_object('from',OLD.kickoff_at,'to',NEW.kickoff_at));
+        END;
+        CREATE TRIGGER notify_published_manual_awards AFTER UPDATE OF state ON publication_delivery
+        WHEN NEW.state='sent' AND OLD.state='sending' AND NEW.message_id IS NOT NULL
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,stamp,extras)
+            SELECT season_id,'awards',round_id,scope,extras FROM notification_award_snapshots
+            WHERE transport='manual' AND channel=NEW.channel_id AND delivery=NEW.delivery_key;
+            DELETE FROM notification_award_snapshots
+            WHERE transport='manual' AND channel=NEW.channel_id AND delivery=NEW.delivery_key;
+        END;
+        CREATE TRIGGER notify_published_auto_awards AFTER UPDATE OF state ON automation_jobs
+        WHEN NEW.kind='awards' AND NEW.state='sent' AND OLD.state='sending' AND NEW.message_id IS NOT NULL
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,stamp,extras)
+            SELECT season_id,'awards',round_id,scope,extras FROM notification_award_snapshots
+            WHERE transport='auto' AND channel=NEW.channel_id AND delivery=CAST(NEW.id AS TEXT);
+            DELETE FROM notification_award_snapshots
+            WHERE transport='auto' AND channel=NEW.channel_id AND delivery=CAST(NEW.id AS TEXT);
+        END;
+        CREATE TRIGGER notify_published_checkin AFTER UPDATE OF state ON automation_jobs
+        WHEN NEW.kind='checkin' AND NEW.state='sent' AND OLD.state<>'sent' AND NEW.message_id IS NOT NULL
+            AND EXISTS (SELECT 1 FROM schedule_matches WHERE id=NEW.match_id)
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,match_id,stamp)
+            VALUES(NEW.season_id,'checkin',NEW.id,NEW.match_id,COALESCE(NEW.deadline,''));
+        END;
+        CREATE TRIGGER notify_checkin_for_accepted_lineup AFTER INSERT ON automation_lineups
+        WHEN NEW.state='accepted'
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,match_id,stamp)
+            SELECT j.season_id,'checkin',j.id,j.match_id,'lineup:' || NEW.id
+            FROM automation_jobs j JOIN schedule_matches m ON m.id=j.match_id
+            WHERE j.id=NEW.job_id AND j.state='sent' AND j.kind='checkin' AND j.message_id IS NOT NULL;
+        END;
+        CREATE TRIGGER notify_checkin_for_reviewed_lineup AFTER UPDATE OF state ON automation_lineups
+        WHEN NEW.state='accepted' AND OLD.state<>'accepted'
+        BEGIN
+            INSERT OR IGNORE INTO notification_events(season_id,kind,ref,match_id,stamp)
+            SELECT j.season_id,'checkin',j.id,j.match_id,'lineup:' || NEW.id
+            FROM automation_jobs j JOIN schedule_matches m ON m.id=j.match_id
+            WHERE j.id=NEW.job_id AND j.state='sent' AND j.kind='checkin' AND j.message_id IS NOT NULL;
+        END;
+    """),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

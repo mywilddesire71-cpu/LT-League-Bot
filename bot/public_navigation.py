@@ -77,6 +77,7 @@ def home_keyboard(admin: bool):
         ("🏆 Топ игроков", "rank"), ("📊 Турнирная таблица", "table"),
         ("📅 Расписание", "schedule"), ("⚽ Результаты", "results"),
         ("🛡 Команды", "teams"), ("🏅 Награды", "awards"),
+        ("🔔 Уведомления", "notifications"),
     ):
         button(builder, title, route)
     if admin:

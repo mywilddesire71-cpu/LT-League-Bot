@@ -25,6 +25,7 @@ from database.results_records import MatchFacts
 from publishers.base import METHOD_TELETHON
 from services.awards import AWARD_SLOTS, award_candidates, round_awards, season_form
 from services.entities import FormattedMessage
+from services.publishing import formatted_delivery_key
 from services.rating_emojis import rating_label
 from services.ratings import DEFAULT_FORMULA, calculate_rating
 from services.result_models import KIND_NORMAL, position_group
@@ -267,9 +268,15 @@ async def _round_screen(
                 or pending["unrated"] != unrated):
             raise LeagueDataError("Предпросмотр наград устарел. Откройте его заново.")
         message = FormattedMessage.from_storage(pending["text"], pending["entities"])
+        destination = await app.routing.authorize(pending["destination"], target.season_id)
+        delivery = f"awards:{target.season_id}:{target.round_id}"
+        await app.notifications.stage_awards(
+            target.season_id, target.round_id, selected, transport="manual", channel=str(destination.channel),
+            delivery=formatted_delivery_key(delivery, message), scope=destination.scope,
+        )
         report = await app.publishing.publish_formatted(
             message, METHOD_TELETHON, bot, expected=pending["destination"], season_id=target.season_id,
-            delivery_key=f"awards:{target.season_id}:{target.round_id}",
+            delivery_key=delivery,
         )
         text = format_publish_report(report, title="Публикация наград тура")
     elif action == "award_preview":

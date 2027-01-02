@@ -16,6 +16,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.callbacks import AutomationCB, RatingsCB, StandingsCB
+from bot.notifications_runtime import NotificationRuntime
 from bot.preview import resolve_emoji_fallbacks, send_native_preview
 from bot.standings_publication import styled_standings_post
 from config.logging import redact_secrets
@@ -81,9 +82,11 @@ class AutomationRuntime:
         self.app = app
         self.bot = bot
         self.repo = app.automation
+        self.notifications = NotificationRuntime(app, bot)
 
     async def run(self) -> None:
         await self.repo.recover()
+        await self.app.notifications.recover()
         while True:
             self.repo.wake.clear()
             interval = _CHECK_INTERVAL
@@ -93,6 +96,12 @@ class AutomationRuntime:
                     interval = min(interval, max(1, (due - datetime.now(UTC)).total_seconds()))
             except Exception:
                 logger.exception("Сбой цикла автоматизации")
+            try:
+                now = datetime.now(UTC)
+                if await self.app.notifications.next_due(now):
+                    interval = min(interval, 2)
+            except Exception:
+                logger.exception("Сбой проверки очереди личных уведомлений")
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.repo.wake.wait(), timeout=interval)
 
@@ -137,6 +146,10 @@ class AutomationRuntime:
             for row in await self.repo.ready():
                 if await self.app.routing.permits(row["season_id"]):
                     await self._prepare_due(row, now)
+        try:
+            await self.notifications.tick(now + timedelta(seconds=monotonic() - started))
+        except Exception:
+            logger.exception("Сбой цикла личных уведомлений")
 
     async def _fallbacks(self, ids: set[str]) -> dict[str, str]:
         known = {entry.custom_emoji_id: entry.fallback_char for entry in await self.app.emojis.list_all()
@@ -280,7 +293,12 @@ class AutomationRuntime:
             choices, criteria,
         ], sort_keys=True)
 
-    async def build_preview(self, row: Any, season: SeasonRecord) -> tuple[FormattedMessage, str]:
+    async def _selected_awards(self, season_id: int, round_id: int):
+        entries = await self.app.results.rated_players(season_id, round_id)
+        choices = await self.app.results.award_choices(round_id)
+        return round_awards(entries, choices)
+
+    async def build_preview(self, row: Any, season: SeasonRecord, *, awards=None) -> tuple[FormattedMessage, str]:
         if row["kind"] == "standings":
             data = await self.app.results.standings_data(season.id)
             criteria = await self.app.results.get_standings_criteria(season.id)
@@ -295,9 +313,7 @@ class AutomationRuntime:
         warnings = ["Незавершённые матчи:",
                     *(f"{item.match_date:%d.%m} {item.start_time:%H:%M} · {item.home_label} — {item.away_label}"
                       for item in fixtures)] if fixtures else []
-        entries = await self.app.results.rated_players(season.id, row["round_id"])
-        choices = await self.app.results.award_choices(row["round_id"])
-        selected, issues = round_awards(entries, choices)
+        selected, issues = awards if awards is not None else await self._selected_awards(season.id, row["round_id"])
         warnings.extend(issues)
         played = next(iter(facts))
         title = round_caption(played.round_number, played.round_title, stage=played.stage)
@@ -365,7 +381,8 @@ class AutomationRuntime:
             season = await self.app.seasons.get(row["season_id"])
             if season is None:
                 return "Сезон недоступен."
-            message, warning = await self.build_preview(row, season)
+            awards = await self._selected_awards(season.id, row["round_id"]) if row["kind"] == "awards" else None
+            message, warning = await self.build_preview(row, season, awards=awards)
             stamp = await self._stamp(row, season)
             if (message.text, message.entities_json(), warning, stamp) != (
                 row["text"], row["entities"], row["warning"], row["source_stamp"],
@@ -375,6 +392,12 @@ class AutomationRuntime:
                 return "Данные изменились. Подтвердите новый предпросмотр."
             if row["kind"] == "awards" and "Нет подтверждённых индивидуальных оценок." in message.text:
                 return "Нет оценок для публикации наград."
+            if awards is not None:
+                destination = self.app.routing.current
+                await self.app.notifications.stage_awards(
+                    season.id, row["round_id"], awards[0], transport="auto", channel=str(destination.channel),
+                    delivery=str(row["id"]), scope=destination.scope,
+                )
             return await self._send(row, message, now, approval=True)
 
     async def refresh(self, row: Any, revision: int, chat_id: int) -> str:

@@ -54,6 +54,15 @@ class FormattedPublishReport:
     record_id: int | None
 
 
+def formatted_delivery_key(key: str, message: FormattedMessage, banner: Banner | None = None) -> str:
+    digest = sha256()
+    digest.update(message.text.encode())
+    digest.update(message.entities_json().encode())
+    if banner:
+        digest.update(banner.content)
+    return f"{key}:{digest.hexdigest()}"
+
+
 class PublishingService:
     """Publishes only to the explicitly selected destination and records delivery."""
 
@@ -129,12 +138,7 @@ class PublishingService:
             channel = str(selected.channel)
             key = None
             if delivery_key:
-                digest = sha256()
-                digest.update(message.text.encode())
-                digest.update(message.entities_json().encode())
-                if banner:
-                    digest.update(banner.content)
-                key = f"{delivery_key}:{digest.hexdigest()}"
+                key = formatted_delivery_key(delivery_key, message, banner)
                 async with routing.db.transaction() as tx:
                     exists = await tx.fetchone(
                         "SELECT state FROM publication_delivery WHERE channel_id=? AND delivery_key=?",
