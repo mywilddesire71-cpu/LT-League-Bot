@@ -13,6 +13,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.context import AppContext
 from bot.handlers.admin import _answer, _dashboard, _edit_or_send, _require_admin
+from bot.public_center import CENTER_ACTIONS, center_view
 from bot.public_navigation import PublicCB, PublicSession, PublicSessions, button, home_keyboard, page_nav
 from bot.public_views import SECTIONS, league_view
 from bot.roblox_registration import (
@@ -74,6 +75,8 @@ async def _profile(app: AppContext, key: PublicCB, builder: InlineKeyboardBuilde
                          f"{escape(item['away_label'])}\n"
                          f"{item['goals']}+{item['assists']}+{item['saves']} · оценка {_rating(item['rating'])}"
                          + (" · MVP" if item["mvp"] else ""))
+            label = f"{item['match_date'][8:10]}.{item['match_date'][5:7]} · {item['home_label']} — {item['away_label']}"
+            button(builder, label[:64], "match", item["match_id"])
         page_nav(builder, key, len(rows))
         button(builder, "‹ К профилю", "profile", key.item)
         return "\n".join(lines), None
@@ -94,6 +97,8 @@ async def _profile(app: AppContext, key: PublicCB, builder: InlineKeyboardBuilde
         lines.append(f"Последние {size} · {form}" if form else f"Последние {size} · —")
     button(builder, "История матчей", "history", key.item)
     button(builder, "По сезонам", "season_stats", key.item)
+    if row["club_id"]:
+        button(builder, row["team"][:64], "club", row["club_id"])
     premium = None
     if row["premium_emoji_id"]:
         emoji_id = str(row["premium_emoji_id"])
@@ -189,7 +194,9 @@ def build_public_router() -> Router:
         actor = callback.from_user.id
         key = callback_data
         action = key.action
-        if key.page < 0 or key.page > 10000 or key.item < 0:
+        returning = action == "center_back"
+        max_page = 2**63 - 1 if action == "club_year" else 10_000
+        if not 0 <= key.page <= max_page or not 0 <= key.item < 2**63:
             await _answer(callback, "Страница недоступна.", show_alert=True)
             return
         if action in _ADMIN and actor not in app.settings.admin_ids:
@@ -199,9 +206,18 @@ def build_public_router() -> Router:
         if session is None:
             await _answer(callback, "Слишком много запросов. Подождите несколько секунд.")
             return
+        if returning:
+            if not session.back_views:
+                await _answer(callback, "Предыдущий экран недоступен.")
+                return
+            key, session.view_season = session.back_views.pop()
+            action = key.action
+        previous = session.current_view
         session.input_mode = ""
         await state.clear()
         if action in {"home", "admin"}:
+            session.current_view = None
+            session.back_views.clear()
             if action == "admin":
                 _require_admin(actor, app)
                 text, markup = await _dashboard(app)
@@ -287,6 +303,10 @@ def build_public_router() -> Router:
                 if action in _ADMIN_ACTIONS:
                     _require_admin(actor, app)
                 text, avatar = await registration_screen(app, bot, callback.from_user, key, session, builder)
+            elif action in CENTER_ACTIONS:
+                text, rich = await center_view(app, key, session, builder)
+                if action == "club_year":
+                    key = PublicCB(action="club", item=key.item)
             elif action in SECTIONS or action in {"view_seasons", "view_select", "award"}:
                 text = await league_view(app, key, session, builder)
             elif action in {"rank", "metrics", "positions", "stages", "rank_seasons", "rank_clubs", "filters",
@@ -315,6 +335,17 @@ def build_public_router() -> Router:
         except (LeagueDataError, RobloxUnavailable) as exc:
             await _answer(callback, str(exc), show_alert=True)
             return
+        if action in CENTER_ACTIONS or action in SECTIONS or action in {
+            "profile", "history", "season_stats", "search_page", "rank", "view_select",
+        }:
+            if action == "view_select":
+                key = PublicCB(action=session.section)
+            if not returning and previous and previous != (key, session.view_season):
+                session.back_views.append(previous)
+                del session.back_views[:-12]
+            session.current_view = (key, session.view_season)
+            if session.back_views:
+                button(builder, "‹ Предыдущий экран", "center_back")
         _main_button(builder)
         markup = builder.adjust(1).as_markup()
         await _answer(callback)

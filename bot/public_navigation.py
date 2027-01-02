@@ -29,6 +29,8 @@ class PublicSession:
     query: str = ""
     view_season: int = 0
     section: str = "table"
+    current_view: tuple[PublicCB, int] | None = None
+    back_views: list[tuple[PublicCB, int]] = field(default_factory=list)
     ranking: RankingFilters = field(default_factory=RankingFilters)
 
 

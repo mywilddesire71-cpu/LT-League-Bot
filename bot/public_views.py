@@ -5,11 +5,12 @@ from html import escape
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.context import AppContext
+from bot.public_center import fixture_label, standings_for
 from bot.public_navigation import PublicCB, PublicSession, button, page_nav
 from database.public_statistics import PAGE_SIZE
 from services.awards import AWARD_SLOTS, round_awards
 from services.rating_emojis import rating_label
-from services.standings import compute_standings, format_goal_diff
+from services.standings import format_goal_diff
 
 SECTIONS = {
     "table": "Турнирная таблица", "schedule": "Расписание", "results": "Результаты",
@@ -33,6 +34,10 @@ async def league_view(app: AppContext, key: PublicCB, session: PublicSession, bu
         session.view_season = key.item
         key = PublicCB(action=action)
     session.section = action
+    if key.action in SECTIONS and key.item:
+        if not await app.public.season(key.item):
+            return "Сезон недоступен."
+        session.view_season = key.item
     season_row = await app.public.season(session.view_season)
     if season_row is None and session.view_season:
         session.view_season = 0
@@ -46,15 +51,14 @@ async def league_view(app: AppContext, key: PublicCB, session: PublicSession, bu
     lines = [f"<b>{SECTIONS[action]}</b> · {escape(season.name)}", ""]
     rows = []
     if action == "table":
-        data = await app.results.standings_data(season.id)
-        criteria = await app.results.get_standings_criteria(season.id)
-        standings = compute_standings(data.participants, data.matches, settings=season.settings,
-                                      criteria=criteria, replacements=data.replacements)
+        data, standings = await standings_for(app, season)
         rows = standings[offset:offset + PAGE_SIZE + 1]
         lines.extend(
             f"{row.position}. {escape(row.label)} · <b>{row.points} очк.</b> · {format_goal_diff(row.goal_diff)}"
             for row in rows[:PAGE_SIZE]
         )
+        for row in rows[:PAGE_SIZE]:
+            button(builder, f"{row.position}. {row.label}"[:64], "club", row.club_id)
         if data.unconfirmed_regular:
             lines.append("\nТекущая таблица · есть незавершённые матчи")
     elif action == "schedule":
@@ -63,6 +67,9 @@ async def league_view(app: AppContext, key: PublicCB, session: PublicSession, bu
             f"{row.match_date:%d.%m} {row.start_time:%H:%M} · {escape(row.home_label)} — {escape(row.away_label)}"
             + (" · отменён" if row.status == "cancelled" else "") for row in rows[:PAGE_SIZE]
         )
+        for row in rows[:PAGE_SIZE]:
+            label = f"{row.match_date:%d.%m} · {row.home_label} — {row.away_label}"
+            button(builder, label[:64], "match", row.id)
         if rows:
             lines.append(f"\nВремя · {escape(season.settings.timezone)}")
     elif action == "results":
@@ -74,9 +81,11 @@ async def league_view(app: AppContext, key: PublicCB, session: PublicSession, bu
             )
             lines.append(f"{row['match_date'][8:10]}.{row['match_date'][5:7]} · "
                          f"{escape(row['home_label'])} <b>{score}</b> {escape(row['away_label'])}")
+            button(builder, fixture_label(row)[:64], "match", row["id"])
     elif action == "teams":
         rows = await app.public.teams(season.id, offset)
-        lines.extend(escape(row["full_name"]) for row in rows[:PAGE_SIZE])
+        for row in rows[:PAGE_SIZE]:
+            button(builder, row["full_name"][:64], "club", row["id"])
     elif key.action == "award":
         found = await app.public.award_rounds(season.id, round_id=key.item)
         if not found:

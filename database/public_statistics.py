@@ -7,6 +7,7 @@ from secrets import token_hex
 
 from database.db import Database, Transaction
 from database.league_repositories import LeagueDataError
+from database.public_center import PublicCenterMixin
 from database.public_roblox import PublicRobloxMixin
 from services.result_models import nickname_key
 
@@ -68,7 +69,13 @@ class RankingFilters:
     stage: str = ""
 
 
-class PublicStatistics(PublicRobloxMixin):
+class PublicStatistics(PublicRobloxMixin, PublicCenterMixin):
+    visible_sql = _VISIBLE
+    appearance_with = _WITH_APPEARANCES
+    appearance_sql = _APPEARANCES
+    totals_sql = _TOTALS
+    page_size = PAGE_SIZE
+
     def __init__(self, db: Database, production_channel: int | None, test_channel: int | str) -> None:
         self.db = db
         self.production = production_channel
@@ -195,7 +202,7 @@ class PublicStatistics(PublicRobloxMixin):
     async def results(self, season_id: int, offset: int = 0):
         return await self.db.fetchall(
             f"""WITH visible AS (SELECT s.id {_VISIBLE})
-                SELECT m.match_date, m.home_label, m.away_label, r.home_score, r.away_score, r.kind
+                SELECT m.id, m.match_date, m.home_label, m.away_label, r.home_score, r.away_score, r.kind
                 FROM match_results r JOIN visible v ON v.id=r.season_id JOIN schedule_matches m ON m.id=r.match_id
                 WHERE r.season_id=? AND r.confirmed_at IS NOT NULL
                 ORDER BY m.kickoff_at DESC, r.id DESC LIMIT ? OFFSET ?""",
